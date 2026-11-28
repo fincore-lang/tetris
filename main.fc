@@ -3,70 +3,17 @@
 package main
 
 import (
+	"github.com/rosenk/finc-sdl3"
+	"github.com/rosenk/finc-tetris/game"
+	"github.com/rosenk/finc-tetris/vk"
 	"std/flag"
 	"std/json"
 	"std/strings"
-	"vktetris/game"
-	"vktetris/vk"
 )
 
 // Embedded SPIR-V shaders (zero external asset files at runtime!)
 const vertShaderSPV = embedBytes("shaders/quad.vert.spv")
 const fragShaderSPV = embedBytes("shaders/quad.frag.spv")
-
-// ---------------------------------------------------------------------------
-// SDL3 Window & Event FFI Declarations
-
-const (
-	SDL_INIT_VIDEO           u32 = 0x00000020
-	SDL_WINDOW_RESIZABLE     u64 = 0x00000020
-	SDL_WINDOW_VULKAN        u64 = 0x10000000
-	SDL_EVENT_QUIT           u32 = 0x100
-	SDL_EVENT_WINDOW_RESIZED u32 = 0x206
-	SDL_EVENT_PIXEL_CHANGED  u32 = 0x207
-	SDL_EVENT_KEY_DOWN       u32 = 0x300
-
-	SC_A      u32 = 4
-	SC_C      u32 = 6
-	SC_D      u32 = 7
-	SC_P      u32 = 19
-	SC_Q      u32 = 20
-	SC_R      u32 = 21
-	SC_S      u32 = 22
-	SC_W      u32 = 26
-	SC_X      u32 = 27
-	SC_Z      u32 = 29
-	SC_ENTER  u32 = 40
-	SC_ESCAPE u32 = 41
-	SC_SPACE  u32 = 44
-	SC_RIGHT  u32 = 79
-	SC_LEFT   u32 = 80
-	SC_DOWN   u32 = 81
-	SC_UP     u32 = 82
-)
-
-// Matches SDL_Event / SDL_KeyboardEvent (128 bytes total on x86_64)
-type SDLEvent struct {
-	Type      u32
-	Reserved  u32
-	Timestamp u64
-	WindowID  u32
-	Which     u32
-	Scancode  u32
-	Key       u32
-	Mod       u16
-	Raw       u16
-	Down      u8
-	Repeat    u8
-	Pad       [90]u8
-}
-
-extern driver func SDL_Init(flags u32) bool
-extern driver func SDL_Quit()
-extern driver func SDL_CreateWindow(title u64, w i32, h i32, flags u64) u64
-extern driver func SDL_DestroyWindow(win u64)
-extern driver func SDL_PollEvent(ev *SDLEvent) bool
-extern driver func SDL_GetWindowSizeInPixels(win u64, w *i32, h *i32) bool
 
 // ---------------------------------------------------------------------------
 // High-Score JSON Persistence
@@ -345,22 +292,22 @@ driver func main(io Stdio, env Env, fs FS, clock Clock) error {
 	showGhost := !cli.GetBool(fNoGhost)
 	savedHigh := loadHighScore(fs)
 
-	if !SDL_Init(SDL_INIT_VIDEO) {
+	if !sdl3.Init(sdl3.INIT_VIDEO) {
 		_ = io.WriteStderr(strBytes("finc-tetris: SDL_Init failed\n"))
 		return ErrIO
 	}
-	defer SDL_Quit()
+	defer sdl3.Quit()
 
-	win := SDL_CreateWindow(cstr("FinCore Vulkan Tetris"), 820, 760, SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE)
+	win := sdl3.CreateWindow(cstr("FinCore Vulkan Tetris"), 820, 760, sdl3.WINDOW_VULKAN|sdl3.WINDOW_RESIZABLE)
 	if win == 0 {
 		_ = io.WriteStderr(strBytes("finc-tetris: SDL_CreateWindow failed\n"))
 		return ErrIO
 	}
-	defer SDL_DestroyWindow(win)
+	defer sdl3.DestroyWindow(win)
 
 	var pw i32 = 820
 	var ph i32 = 760
-	_ = SDL_GetWindowSizeInPixels(win, &pw, &ph)
+	_ = sdl3.GetWindowSizeInPixels(win, &pw, &ph)
 
 	var ren vk.Renderer
 	if err := ren.Init(win, u32(pw), u32(ph), vertShaderSPV, fragShaderSPV); err != nil {
@@ -374,44 +321,44 @@ driver func main(io Stdio, env Env, fs FS, clock Clock) error {
 	needResize := false
 	running := true
 
-	var ev SDLEvent
+	var ev sdl3.Event
 	driver for running {
-		driver for SDL_PollEvent(&ev) {
-			if ev.Type == SDL_EVENT_QUIT {
+		driver for sdl3.PollEvent(&ev) {
+			if ev.Type == sdl3.EVENT_QUIT {
 				running = false
-			} else if ev.Type == SDL_EVENT_WINDOW_RESIZED || ev.Type == SDL_EVENT_PIXEL_CHANGED {
+			} else if ev.Type == sdl3.EVENT_WINDOW_RESIZED || ev.Type == sdl3.EVENT_WINDOW_PIXEL_SIZE_CHANGED {
 				needResize = true
-			} else if ev.Type == SDL_EVENT_KEY_DOWN {
+			} else if ev.Type == sdl3.EVENT_KEY_DOWN {
 				sc := ev.Scancode
-				if sc == SC_ESCAPE || sc == SC_Q {
+				if sc == sdl3.SCANCODE_ESCAPE || sc == sdl3.SCANCODE_Q {
 					running = false
-				} else if sc == SC_LEFT || sc == SC_A {
+				} else if sc == sdl3.SCANCODE_LEFT || sc == sdl3.SCANCODE_A {
 					_ = st.Move(-1)
-				} else if sc == SC_RIGHT || sc == SC_D {
+				} else if sc == sdl3.SCANCODE_RIGHT || sc == sdl3.SCANCODE_D {
 					_ = st.Move(1)
-				} else if sc == SC_DOWN || sc == SC_S {
+				} else if sc == sdl3.SCANCODE_DOWN || sc == sdl3.SCANCODE_S {
 					_ = st.SoftDrop()
-				} else if sc == SC_UP || sc == SC_W || sc == SC_X {
+				} else if sc == sdl3.SCANCODE_UP || sc == sdl3.SCANCODE_W || sc == sdl3.SCANCODE_X {
 					if ev.Repeat == 0 {
 						_ = st.Rotate(1)
 					}
-				} else if sc == SC_Z {
+				} else if sc == sdl3.SCANCODE_Z {
 					if ev.Repeat == 0 {
 						_ = st.Rotate(-1)
 					}
-				} else if sc == SC_SPACE {
+				} else if sc == sdl3.SCANCODE_SPACE {
 					if ev.Repeat == 0 {
 						st.HardDrop()
 					}
-				} else if sc == SC_C {
+				} else if sc == sdl3.SCANCODE_C {
 					if ev.Repeat == 0 {
 						_ = st.Hold()
 					}
-				} else if sc == SC_P {
+				} else if sc == sdl3.SCANCODE_P {
 					if ev.Repeat == 0 && !st.GameOver {
 						st.Paused = !st.Paused
 					}
-				} else if sc == SC_R || (sc == SC_ENTER && st.GameOver) {
+				} else if sc == sdl3.SCANCODE_R || (sc == sdl3.SCANCODE_RETURN && st.GameOver) {
 					if ev.Repeat == 0 {
 						if st.HighScore > savedHigh {
 							savedHigh = st.HighScore
@@ -432,7 +379,7 @@ driver func main(io Stdio, env Env, fs FS, clock Clock) error {
 		st.Tick(dtNs)
 
 		if needResize {
-			_ = SDL_GetWindowSizeInPixels(win, &pw, &ph)
+			_ = sdl3.GetWindowSizeInPixels(win, &pw, &ph)
 			if pw > 0 && ph > 0 {
 				_ = ren.RecreateSwapchain(u32(pw), u32(ph))
 				needResize = false

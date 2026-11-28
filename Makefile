@@ -1,7 +1,10 @@
 FINC ?= /home/rossen/dev/finc/bin/finc
 FINCROOT ?= /home/rossen/dev/finc
 
-.PHONY: shaders build run test clean
+.PHONY: deps shaders build run test clean
+
+deps:
+	$(FINC) get
 
 shaders: shaders/quad.vert.spv shaders/quad.frag.spv
 
@@ -11,7 +14,7 @@ shaders/quad.vert.spv: shaders/quad.vert
 shaders/quad.frag.spv: shaders/quad.frag
 	glslc -o $@ $<
 
-build: shaders
+build: deps shaders
 	FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) build -o finc-tetris .
 
 test: build
