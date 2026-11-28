@@ -1,0 +1,463 @@
+// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 + SDL3 (zero GC).
+// GLSL 450 shaders are compiled to SPIR-V and embedded directly in .rodata via embedBytes.
+package main
+
+import (
+	"std/flag"
+	"std/json"
+	"std/strings"
+	"vktetris/game"
+	"vktetris/vk"
+)
+
+// Embedded SPIR-V shaders (zero external asset files at runtime!)
+const vertShaderSPV = embedBytes("shaders/quad.vert.spv")
+const fragShaderSPV = embedBytes("shaders/quad.frag.spv")
+
+// ---------------------------------------------------------------------------
+// SDL3 Window & Event FFI Declarations
+
+const (
+	SDL_INIT_VIDEO           u32 = 0x00000020
+	SDL_WINDOW_RESIZABLE     u64 = 0x00000020
+	SDL_WINDOW_VULKAN        u64 = 0x10000000
+	SDL_EVENT_QUIT           u32 = 0x100
+	SDL_EVENT_WINDOW_RESIZED u32 = 0x206
+	SDL_EVENT_PIXEL_CHANGED  u32 = 0x207
+	SDL_EVENT_KEY_DOWN       u32 = 0x300
+
+	SC_A      u32 = 4
+	SC_C      u32 = 6
+	SC_D      u32 = 7
+	SC_P      u32 = 19
+	SC_Q      u32 = 20
+	SC_R      u32 = 21
+	SC_S      u32 = 22
+	SC_W      u32 = 26
+	SC_X      u32 = 27
+	SC_Z      u32 = 29
+	SC_ENTER  u32 = 40
+	SC_ESCAPE u32 = 41
+	SC_SPACE  u32 = 44
+	SC_RIGHT  u32 = 79
+	SC_LEFT   u32 = 80
+	SC_DOWN   u32 = 81
+	SC_UP     u32 = 82
+)
+
+// Matches SDL_Event / SDL_KeyboardEvent (128 bytes total on x86_64)
+type SDLEvent struct {
+	Type      u32
+	Reserved  u32
+	Timestamp u64
+	WindowID  u32
+	Which     u32
+	Scancode  u32
+	Key       u32
+	Mod       u16
+	Raw       u16
+	Down      u8
+	Repeat    u8
+	Pad       [90]u8
+}
+
+extern driver func SDL_Init(flags u32) bool
+extern driver func SDL_Quit()
+extern driver func SDL_CreateWindow(title u64, w i32, h i32, flags u64) u64
+extern driver func SDL_DestroyWindow(win u64)
+extern driver func SDL_PollEvent(ev *SDLEvent) bool
+extern driver func SDL_GetWindowSizeInPixels(win u64, w *i32, h *i32) bool
+
+// ---------------------------------------------------------------------------
+// High-Score JSON Persistence
+
+const highScoreFile = ".finc_tetris_score.json"
+
+driver func loadHighScore(fs FS) u64 {
+	var buf [256]byte
+	n, err := fs.ReadFileInto(highScoreFile, buf[:])
+	if err != nil {
+		return 0
+	}
+	hs, ok := json.GetUint(buf[:n], "high_score")
+	if !ok {
+		return 0
+	}
+	return hs
+}
+
+driver func saveHighScore(fs FS, score u64) {
+	var jb json.Builder[128]
+	jb.BeginObject()
+	jb.FieldUint("high_score", score)
+	jb.EndObject()
+	var tmp [128]byte
+	b := jb.Bytes()
+	for i := usize(0); i < len(b); i++ {
+		tmp[i] = b[i]
+	}
+	_ = fs.WriteFile(highScoreFile, tmp[:len(b)])
+}
+
+// ---------------------------------------------------------------------------
+// GPU HUD Text & Mini-Piece Rendering
+
+driver func drawText(ren *vk.Renderer, x f32, y f32, px f32, text const []byte, r f32, g f32, b f32) {
+	cx := x
+	for i := usize(0); i < len(text); i++ {
+		rows := game.GlyphRows(text[i])
+		for row := usize(0); row < 7; row++ {
+			bits := rows[row]
+			for col := usize(0); col < 5; col++ {
+				mask := u8(1) << u8(4-col)
+				if (bits & mask) != 0 {
+					ren.DrawRect(cx+f32(col)*px, y+f32(row)*px, px, px, r, g, b, 0.0)
+				}
+			}
+		}
+		cx += px * 6.0
+	}
+}
+
+driver func drawUint(ren *vk.Renderer, x f32, y f32, px f32, val u64, r f32, g f32, b f32) {
+	var buf [32]byte
+	n := formatTo(buf[:], "%d", val)
+	drawText(ren, x, y, px, buf[:n], r, g, b)
+}
+
+driver func drawMiniPiece(ren *vk.Renderer, bx f32, by f32, cell f32, kind u8) {
+	if kind == game.KindNone {
+		return
+	}
+	col := game.PieceColor(kind)
+	cells := game.PieceCells(kind, 0)
+	var ox f32 = 0.0
+	if kind == game.KindI {
+		ox = -cell * 0.5
+	}
+	for i := usize(0); i < 4; i++ {
+		px := bx + ox + f32(cells[i].X)*cell
+		py := by + f32(cells[i].Y)*cell
+		ren.DrawRect(px, py, cell, cell, col.R, col.G, col.B, 1.0)
+	}
+}
+
+driver func renderGame(ren *vk.Renderer, st const *game.State, showGhost bool) {
+	fw := f32(ren.Width())
+	fh := f32(ren.Height())
+
+	// Compute responsive cell size centered in the window
+	cellH := (fh * 0.88) / 20.0
+	cellW := (fw * 0.44) / 10.0
+	cell := cellH
+	if cellW < cell {
+		cell = cellW
+	}
+	if cell < 12.0 {
+		cell = 12.0
+	}
+
+	boardW := cell * 10.0
+	boardH := cell * 20.0
+	boardX := (fw - boardW) * 0.5
+	boardY := (fh - boardH) * 0.5
+
+	// Outer glowing frame around the 10x20 well
+	var pad f32 = 5.0
+	ren.DrawRect(boardX-pad, boardY-pad, boardW+pad*2.0, boardH+pad*2.0, 0.20, 0.25, 0.40, 0.0)
+	ren.DrawRect(boardX-2.0, boardY-2.0, boardW+4.0, boardH+4.0, 0.06, 0.07, 0.11, 0.0)
+
+	// 1. Draw board grid & locked blocks
+	for row := usize(0); row < game.VisibleRows; row++ {
+		br := row + game.VisibleTop
+		for col := usize(0); col < game.BoardW; col++ {
+			k := st.Board[br][col]
+			px := boardX + f32(col)*cell
+			py := boardY + f32(row)*cell
+			if k == game.KindNone {
+				ren.DrawRect(px, py, cell, cell, 0.085, 0.095, 0.14, 3.0)
+			} else {
+				c := game.PieceColor(k)
+				ren.DrawRect(px, py, cell, cell, c.R, c.G, c.B, 1.0)
+			}
+		}
+	}
+
+	// 2. Draw Ghost Piece (Mode 2: glowing outline)
+	if showGhost && !st.GameOver && st.CurKind != game.KindNone {
+		gy := st.GhostY()
+		if gy != st.CurY {
+			gc := game.PieceColor(st.CurKind)
+			cells := game.PieceCells(st.CurKind, st.CurRot)
+			for i := usize(0); i < 4; i++ {
+				vy := gy + cells[i].Y - i32(game.VisibleTop)
+				vx := st.CurX + cells[i].X
+				if vy >= 0 && vy < i32(game.VisibleRows) && vx >= 0 && vx < i32(game.BoardW) {
+					ren.DrawRect(boardX+f32(vx)*cell, boardY+f32(vy)*cell, cell, cell, gc.R, gc.G, gc.B, 2.0)
+				}
+			}
+		}
+	}
+
+	// 3. Draw active falling tetromino (Mode 1: 3D bevelled glossy)
+	if !st.GameOver && st.CurKind != game.KindNone {
+		ac := game.PieceColor(st.CurKind)
+		cells := game.PieceCells(st.CurKind, st.CurRot)
+		for i := usize(0); i < 4; i++ {
+			vy := st.CurY + cells[i].Y - i32(game.VisibleTop)
+			vx := st.CurX + cells[i].X
+			if vy >= 0 && vy < i32(game.VisibleRows) && vx >= 0 && vx < i32(game.BoardW) {
+				ren.DrawRect(boardX+f32(vx)*cell, boardY+f32(vy)*cell, cell, cell, ac.R, ac.G, ac.B, 1.0)
+			}
+		}
+	}
+
+	// 4. Left Panel: HOLD + Title + Controls
+	panelW := cell * 5.2
+	leftX := boardX - panelW - cell*0.8
+	mini := cell * 0.72
+	fpx := cell * 0.11
+	if fpx < 2.0 {
+		fpx = 2.0
+	}
+
+	if leftX > 8.0 {
+		// Title
+		drawText(ren, leftX, boardY, fpx*1.3, strView("FINCORE"), 0.05, 0.88, 0.96)
+		drawText(ren, leftX, boardY+fpx*12.0, fpx*1.3, strView("TETRIS"), 0.99, 0.56, 0.10)
+
+		// Hold box
+		holdY := boardY + cell*2.2
+		ren.DrawRect(leftX, holdY, panelW, cell*3.8, 0.10, 0.12, 0.18, 0.0)
+		drawText(ren, leftX+cell*0.4, holdY+cell*0.35, fpx, strView("HOLD"), 0.70, 0.76, 0.88)
+		drawMiniPiece(ren, leftX+cell*1.0, holdY+cell*1.4, mini, st.HoldKind)
+
+		// Stats box on left bottom
+		ctrlY := boardY + cell*7.2
+		ren.DrawRect(leftX, ctrlY, panelW, cell*8.6, 0.09, 0.11, 0.16, 0.0)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*0.4, fpx, strView("KEYS"), 0.05, 0.88, 0.96)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*1.6, fpx*0.85, strView("A/D MOVE"), 0.65, 0.70, 0.82)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*2.7, fpx*0.85, strView("W/X ROT"), 0.65, 0.70, 0.82)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*3.8, fpx*0.85, strView("Z   CCW"), 0.65, 0.70, 0.82)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*4.9, fpx*0.85, strView("SPC DROP"), 0.65, 0.70, 0.82)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*6.0, fpx*0.85, strView("C   HOLD"), 0.65, 0.70, 0.82)
+		drawText(ren, leftX+cell*0.35, ctrlY+cell*7.1, fpx*0.85, strView("P/R/ESC"), 0.65, 0.70, 0.82)
+	}
+
+	// 5. Right Panel: NEXT 3 + SCORE / HIGH / LINES / LEVEL
+	rightX := boardX + boardW + cell*0.8
+	if rightX+panelW < fw-8.0 {
+		ren.DrawRect(rightX, boardY, panelW, cell*8.8, 0.10, 0.12, 0.18, 0.0)
+		drawText(ren, rightX+cell*0.4, boardY+cell*0.35, fpx, strView("NEXT"), 0.70, 0.76, 0.88)
+		for ni := usize(0); ni < 3; ni++ {
+			drawMiniPiece(ren, rightX+cell*1.0, boardY+cell*1.4+f32(ni)*cell*2.4, mini, st.NextPiece(ni))
+		}
+
+		statY := boardY + cell*9.6
+		ren.DrawRect(rightX, statY, panelW, cell*10.4, 0.10, 0.12, 0.18, 0.0)
+
+		drawText(ren, rightX+cell*0.4, statY+cell*0.5, fpx, strView("SCORE"), 0.65, 0.72, 0.85)
+		drawUint(ren, rightX+cell*0.4, statY+cell*1.4, fpx*1.15, st.Score, 0.98, 0.98, 1.0)
+
+		drawText(ren, rightX+cell*0.4, statY+cell*3.0, fpx, strView("HIGH"), 0.65, 0.72, 0.85)
+		drawUint(ren, rightX+cell*0.4, statY+cell*3.9, fpx*1.15, st.HighScore, 0.98, 0.85, 0.12)
+
+		drawText(ren, rightX+cell*0.4, statY+cell*5.5, fpx, strView("LINES"), 0.65, 0.72, 0.85)
+		drawUint(ren, rightX+cell*0.4, statY+cell*6.4, fpx*1.15, u64(st.Lines), 0.18, 0.88, 0.34)
+
+		drawText(ren, rightX+cell*0.4, statY+cell*8.0, fpx, strView("LEVEL"), 0.65, 0.72, 0.85)
+		drawUint(ren, rightX+cell*0.4, statY+cell*8.9, fpx*1.15, u64(st.Level), 0.05, 0.88, 0.96)
+	}
+
+	// 6. Overlay Banner for PAUSED or GAME OVER
+	if st.Paused || st.GameOver {
+		bw := boardW * 0.92
+		bh := cell * 3.4
+		bx := boardX + (boardW-bw)*0.5
+		by := boardY + (boardH-bh)*0.5
+		ren.DrawRect(bx-3.0, by-3.0, bw+6.0, bh+6.0, 0.98, 0.85, 0.12, 0.0)
+		ren.DrawRect(bx, by, bw, bh, 0.06, 0.07, 0.12, 0.0)
+		if st.GameOver {
+			drawText(ren, bx+cell*0.9, by+cell*0.7, fpx*1.35, strView("GAME OVER"), 0.96, 0.22, 0.28)
+			drawText(ren, bx+cell*1.1, by+cell*2.0, fpx*0.95, strView("R: RESTART"), 0.85, 0.88, 0.95)
+		} else {
+			drawText(ren, bx+cell*1.8, by+cell*0.7, fpx*1.35, strView("PAUSED"), 0.98, 0.85, 0.12)
+			drawText(ren, bx+cell*1.3, by+cell*2.0, fpx*0.95, strView("P: RESUME"), 0.85, 0.88, 0.95)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Headless Self-Test (`--test` verifies SRS mechanics + embedded SPIR-V shaders)
+
+driver func runSelfTest(io Stdio) error {
+	// 1. Verify embedded SPIR-V magic header (0x07230203 LE: 0x03, 0x02, 0x23, 0x07)
+	spvOk := len(vertShaderSPV) >= 20 && len(fragShaderSPV) >= 20 &&
+		vertShaderSPV[0] == 0x03 && vertShaderSPV[1] == 0x02 && vertShaderSPV[2] == 0x23 && vertShaderSPV[3] == 0x07 &&
+		fragShaderSPV[0] == 0x03 && fragShaderSPV[1] == 0x02 && fragShaderSPV[2] == 0x23 && fragShaderSPV[3] == 0x07
+
+	// 2. Verify SRS game mechanics (7-bag, Move, Rotate, Hold, HardDrop, Line Clear)
+	st := game.New(42, 1, 0)
+	firstK := st.CurKind
+	held := st.Hold()
+	holdOk := held && st.HoldKind == firstK && st.HoldUsed && !st.Hold()
+
+	// Fill bottom row except column 0, drop a vertical I-piece or check clear
+	st2 := game.New(99, 1, 0)
+	for c := usize(1); c < game.BoardW; c++ {
+		st2.Board[game.BoardH-1][c] = game.KindJ
+	}
+	st2.CurKind = game.KindI
+	st2.CurRot = 1 // vertical
+	st2.CurX = -2  // vertical I-piece has cells at local x=2 -> board x=0!
+	st2.CurY = 0
+	st2.HardDrop()
+	clearOk := st2.Lines == 1 && st2.Score > 100 && st2.HighScore == st2.Score
+
+	var out [160]byte
+	n := formatTo(out[:], "finc-tetris self-test: spv=%v (%d+%d bytes) hold=%v clear=%v score=%d\n",
+		spvOk, len(vertShaderSPV), len(fragShaderSPV), holdOk, clearOk, st2.Score)
+	_ = io.WriteStdout(out[:n])
+	if !spvOk || !holdOk || !clearOk {
+		return ErrIO
+	}
+	return nil
+}
+
+driver func main(io Stdio, env Env, fs FS, clock Clock) error {
+	cli := flag.New("finc-tetris")
+	fLevel := cli.Uint("level", 'l', 1, "starting level (1-15)")
+	fNoGhost := cli.Bool("no-ghost", 0, false, "disable ghost piece preview")
+	fTest := cli.Bool("test", 't', false, "run headless self-test and exit")
+	if err := cli.Parse(env); err != nil {
+		cli.WriteUsage(io)
+		return err
+	}
+	if cli.HelpRequested() {
+		cli.WriteUsage(io)
+		return nil
+	}
+	if cli.GetBool(fTest) {
+		return runSelfTest(io)
+	}
+
+	startLvl := u32(cli.GetUint(fLevel))
+	showGhost := !cli.GetBool(fNoGhost)
+	savedHigh := loadHighScore(fs)
+
+	if !SDL_Init(SDL_INIT_VIDEO) {
+		_ = io.WriteStderr(strBytes("finc-tetris: SDL_Init failed\n"))
+		return ErrIO
+	}
+	defer SDL_Quit()
+
+	win := SDL_CreateWindow(cstr("FinCore Vulkan Tetris"), 820, 760, SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE)
+	if win == 0 {
+		_ = io.WriteStderr(strBytes("finc-tetris: SDL_CreateWindow failed\n"))
+		return ErrIO
+	}
+	defer SDL_DestroyWindow(win)
+
+	var pw i32 = 820
+	var ph i32 = 760
+	_ = SDL_GetWindowSizeInPixels(win, &pw, &ph)
+
+	var ren vk.Renderer
+	if err := ren.Init(win, u32(pw), u32(ph), vertShaderSPV, fragShaderSPV); err != nil {
+		_ = io.WriteStderr(strBytes("finc-tetris: Vulkan init failed\n"))
+		return err
+	}
+	defer ren.Destroy()
+
+	st := game.New(clock.UnixNs()^clock.Now(), startLvl, savedHigh)
+	lastNs := clock.Now()
+	needResize := false
+	running := true
+
+	var ev SDLEvent
+	driver for running {
+		driver for SDL_PollEvent(&ev) {
+			if ev.Type == SDL_EVENT_QUIT {
+				running = false
+			} else if ev.Type == SDL_EVENT_WINDOW_RESIZED || ev.Type == SDL_EVENT_PIXEL_CHANGED {
+				needResize = true
+			} else if ev.Type == SDL_EVENT_KEY_DOWN {
+				sc := ev.Scancode
+				if sc == SC_ESCAPE || sc == SC_Q {
+					running = false
+				} else if sc == SC_LEFT || sc == SC_A {
+					_ = st.Move(-1)
+				} else if sc == SC_RIGHT || sc == SC_D {
+					_ = st.Move(1)
+				} else if sc == SC_DOWN || sc == SC_S {
+					_ = st.SoftDrop()
+				} else if sc == SC_UP || sc == SC_W || sc == SC_X {
+					if ev.Repeat == 0 {
+						_ = st.Rotate(1)
+					}
+				} else if sc == SC_Z {
+					if ev.Repeat == 0 {
+						_ = st.Rotate(-1)
+					}
+				} else if sc == SC_SPACE {
+					if ev.Repeat == 0 {
+						st.HardDrop()
+					}
+				} else if sc == SC_C {
+					if ev.Repeat == 0 {
+						_ = st.Hold()
+					}
+				} else if sc == SC_P {
+					if ev.Repeat == 0 && !st.GameOver {
+						st.Paused = !st.Paused
+					}
+				} else if sc == SC_R || (sc == SC_ENTER && st.GameOver) {
+					if ev.Repeat == 0 {
+						if st.HighScore > savedHigh {
+							savedHigh = st.HighScore
+							saveHighScore(fs, savedHigh)
+						}
+						st.Restart(startLvl)
+					}
+				}
+			}
+		}
+
+		nowNs := clock.Now()
+		dtNs := nowNs - lastNs
+		lastNs = nowNs
+		if dtNs > 100*Millisecond {
+			dtNs = 100 * Millisecond
+		}
+		st.Tick(dtNs)
+
+		if needResize {
+			_ = SDL_GetWindowSizeInPixels(win, &pw, &ph)
+			if pw > 0 && ph > 0 {
+				_ = ren.RecreateSwapchain(u32(pw), u32(ph))
+				needResize = false
+			}
+		}
+
+		if !needResize {
+			ready, ferr := ren.BeginFrame(0.045, 0.052, 0.085)
+			if ferr != nil {
+				break
+			}
+			if !ready {
+				needResize = true
+			} else {
+				renderGame(&ren, &st, showGhost)
+				if ren.EndFrame() {
+					needResize = true
+				}
+			}
+		}
+	}
+
+	if st.HighScore > savedHigh {
+		saveHighScore(fs, st.HighScore)
+	}
+	_ = strings.EqualStr(strView("ok"), "ok")
+	return nil
+}

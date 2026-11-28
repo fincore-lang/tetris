@@ -1,0 +1,124 @@
+// Compact 5x7 bitmap font for GPU HUD rendering (0-9, A-Z, punctuation).
+// Each glyph is encoded as 7 rows of 5 bits (bit 4 = leftmost pixel, bit 0 = rightmost).
+package game
+
+func GlyphRows(ch byte) [7]u8 {
+	if ch == '0' {
+		return [7]u8{14, 17, 19, 21, 25, 17, 14}
+	}
+	if ch == '1' {
+		return [7]u8{4, 12, 4, 4, 4, 4, 14}
+	}
+	if ch == '2' {
+		return [7]u8{14, 17, 1, 2, 4, 8, 31}
+	}
+	if ch == '3' {
+		return [7]u8{30, 1, 1, 14, 1, 1, 30}
+	}
+	if ch == '4' {
+		return [7]u8{2, 6, 10, 18, 31, 2, 2}
+	}
+	if ch == '5' {
+		return [7]u8{31, 16, 30, 1, 1, 17, 14}
+	}
+	if ch == '6' {
+		return [7]u8{14, 16, 30, 17, 17, 17, 14}
+	}
+	if ch == '7' {
+		return [7]u8{31, 1, 2, 4, 8, 8, 8}
+	}
+	if ch == '8' {
+		return [7]u8{14, 17, 17, 14, 17, 17, 14}
+	}
+	if ch == '9' {
+		return [7]u8{14, 17, 17, 15, 1, 2, 12}
+	}
+	if ch == 'A' || ch == 'a' {
+		return [7]u8{14, 17, 17, 31, 17, 17, 17}
+	}
+	if ch == 'B' || ch == 'b' {
+		return [7]u8{30, 17, 17, 30, 17, 17, 30}
+	}
+	if ch == 'C' || ch == 'c' {
+		return [7]u8{14, 17, 16, 16, 16, 17, 14}
+	}
+	if ch == 'D' || ch == 'd' {
+		return [7]u8{28, 18, 17, 17, 17, 18, 28}
+	}
+	if ch == 'E' || ch == 'e' {
+		return [7]u8{31, 16, 16, 30, 16, 16, 31}
+	}
+	if ch == 'F' || ch == 'f' {
+		return [7]u8{31, 16, 16, 30, 16, 16, 16}
+	}
+	if ch == 'G' || ch == 'g' {
+		return [7]u8{14, 17, 16, 23, 17, 17, 14}
+	}
+	if ch == 'H' || ch == 'h' {
+		return [7]u8{17, 17, 17, 31, 17, 17, 17}
+	}
+	if ch == 'I' || ch == 'i' {
+		return [7]u8{14, 4, 4, 4, 4, 4, 14}
+	}
+	if ch == 'K' || ch == 'k' {
+		return [7]u8{17, 18, 20, 24, 20, 18, 17}
+	}
+	if ch == 'L' || ch == 'l' {
+		return [7]u8{16, 16, 16, 16, 16, 16, 31}
+	}
+	if ch == 'M' || ch == 'm' {
+		return [7]u8{17, 27, 21, 21, 17, 17, 17}
+	}
+	if ch == 'N' || ch == 'n' {
+		return [7]u8{17, 25, 21, 19, 17, 17, 17}
+	}
+	if ch == 'O' || ch == 'o' {
+		return [7]u8{14, 17, 17, 17, 17, 17, 14}
+	}
+	if ch == 'P' || ch == 'p' {
+		return [7]u8{30, 17, 17, 30, 16, 16, 16}
+	}
+	if ch == 'Q' || ch == 'q' {
+		return [7]u8{14, 17, 17, 17, 21, 18, 13}
+	}
+	if ch == 'R' || ch == 'r' {
+		return [7]u8{30, 17, 17, 30, 20, 18, 17}
+	}
+	if ch == 'S' || ch == 's' {
+		return [7]u8{15, 16, 16, 14, 1, 1, 30}
+	}
+	if ch == 'T' || ch == 't' {
+		return [7]u8{31, 4, 4, 4, 4, 4, 4}
+	}
+	if ch == 'U' || ch == 'u' {
+		return [7]u8{17, 17, 17, 17, 17, 17, 14}
+	}
+	if ch == 'V' || ch == 'v' {
+		return [7]u8{17, 17, 17, 17, 17, 10, 4}
+	}
+	if ch == 'W' || ch == 'w' {
+		return [7]u8{17, 17, 17, 21, 21, 27, 17}
+	}
+	if ch == 'X' || ch == 'x' {
+		return [7]u8{17, 17, 10, 4, 10, 17, 17}
+	}
+	if ch == 'Y' || ch == 'y' {
+		return [7]u8{17, 17, 10, 4, 4, 4, 4}
+	}
+	if ch == 'Z' || ch == 'z' {
+		return [7]u8{31, 1, 2, 4, 8, 16, 31}
+	}
+	if ch == ':' {
+		return [7]u8{0, 4, 4, 0, 4, 4, 0}
+	}
+	if ch == '-' {
+		return [7]u8{0, 0, 0, 31, 0, 0, 0}
+	}
+	if ch == '/' {
+		return [7]u8{1, 1, 2, 4, 8, 16, 16}
+	}
+	if ch == '!' {
+		return [7]u8{4, 4, 4, 4, 4, 0, 4}
+	}
+	return [7]u8{0, 0, 0, 0, 0, 0, 0}
+}

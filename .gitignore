@@ -1,0 +1,3 @@
+finc-tetris
+shaders/*.spv
+.finc_tetris_score.json

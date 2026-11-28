@@ -1,0 +1,450 @@
+// Package game implements 100% Layer-2 total, zero-GC SRS Tetris mechanics:
+// - 10x20 visible board (+2 hidden spawn rows)
+// - 7 official tetrominoes with SRS rotation + wall kicks
+// - 7-Bag randomizer (std/rand), Next-3 queue, Hold piece, Ghost piece
+// - Guideline scoring, Back-to-Back Tetris bonus, Combo counter, Level 1..15
+package game
+
+import "std/rand"
+
+const (
+	BoardW      usize = 10
+	BoardH      usize = 22 // rows 0..1 hidden spawn area, rows 2..21 visible (20 rows)
+	VisibleTop  usize = 2
+	VisibleRows usize = 20
+)
+
+// Piece kinds (1..7 match non-empty board cell colors; 0 = empty)
+const (
+	KindNone u8 = 0
+	KindI    u8 = 1 // Cyan
+	KindO    u8 = 2 // Yellow
+	KindT    u8 = 3 // Purple
+	KindS    u8 = 4 // Green
+	KindZ    u8 = 5 // Red
+	KindJ    u8 = 6 // Blue
+	KindL    u8 = 7 // Orange
+)
+
+type Cell struct {
+	X i32
+	Y i32
+}
+
+type ColorRGB struct {
+	R f32
+	G f32
+	B f32
+}
+
+// PieceColor returns the official vibrant SRS RGB color for piece kind 1..7.
+func PieceColor(kind u8) ColorRGB {
+	if kind == KindI {
+		return ColorRGB{R: 0.05, G: 0.88, B: 0.96} // Cyan
+	}
+	if kind == KindO {
+		return ColorRGB{R: 0.98, G: 0.85, B: 0.12} // Yellow
+	}
+	if kind == KindT {
+		return ColorRGB{R: 0.72, G: 0.25, B: 0.96} // Purple
+	}
+	if kind == KindS {
+		return ColorRGB{R: 0.18, G: 0.88, B: 0.34} // Green
+	}
+	if kind == KindZ {
+		return ColorRGB{R: 0.96, G: 0.22, B: 0.28} // Red
+	}
+	if kind == KindJ {
+		return ColorRGB{R: 0.20, G: 0.45, B: 0.98} // Blue
+	}
+	if kind == KindL {
+		return ColorRGB{R: 0.99, G: 0.56, B: 0.10} // Orange
+	}
+	return ColorRGB{R: 0.12, G: 0.13, B: 0.18}
+}
+
+// Base 4x4 shapes for rotation 0 (coordinates in 0..3)
+func baseCells(kind u8) [4]Cell {
+	if kind == KindI {
+		return [4]Cell{Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}, Cell{X: 3, Y: 1}}
+	}
+	if kind == KindO {
+		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+	}
+	if kind == KindT {
+		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+	}
+	if kind == KindS {
+		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}}
+	}
+	if kind == KindZ {
+		return [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 1, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+	}
+	if kind == KindJ {
+		return [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+	}
+	// KindL
+	return [4]Cell{Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+}
+
+// PieceCells returns the 4 local (x, y) cells of piece kind at rotation rot (0..3).
+func PieceCells(kind u8, rot u8) [4]Cell {
+	cells := baseCells(kind)
+	if kind == KindO {
+		return cells
+	}
+	var box i32 = 3
+	if kind == KindI {
+		box = 4
+	}
+	r := rot & 3
+	for step := u8(0); step < r; step++ {
+		for i := usize(0); i < 4; i++ {
+			ox := cells[i].X
+			oy := cells[i].Y
+			cells[i].X = box - 1 - oy
+			cells[i].Y = ox
+		}
+	}
+	return cells
+}
+
+// State holds the entire Tetris game state as a pure Value struct (zero heap).
+type State struct {
+	Board     [BoardH][BoardW]u8
+	CurKind   u8
+	CurRot    u8
+	CurX      i32
+	CurY      i32
+	HoldKind  u8
+	HoldUsed  bool
+	Bag       [14]u8 // two 7-bags for seamless Next-3 preview
+	BagPos    usize
+	Rng       rand.RNG
+	Score     u64
+	HighScore u64
+	Lines     u32
+	Level     u32
+	Combo     i32
+	Back2Back bool
+	Paused    bool
+	GameOver  bool
+	GravityNs u64
+	LastClear u32
+}
+
+func (g *State) fillBagHalf(offset usize) {
+	var b [7]u8 = [7]u8{KindI, KindO, KindT, KindS, KindZ, KindJ, KindL}
+	rand.Shuffle[u8](&g.Rng, b[:])
+	for i := usize(0); i < 7; i++ {
+		g.Bag[offset+i] = b[i]
+	}
+}
+
+func (g *State) nextFromBag() u8 {
+	k := g.Bag[g.BagPos]
+	g.BagPos++
+	if g.BagPos >= 7 {
+		// Shift second half into first half and refill second half
+		for i := usize(0); i < 7; i++ {
+			g.Bag[i] = g.Bag[7+i]
+		}
+		g.fillBagHalf(7)
+		g.BagPos = 0
+	}
+	return k
+}
+
+// NextPiece returns the i-th upcoming piece (i = 0, 1, 2).
+func (g const *State) NextPiece(i usize) u8 {
+	idx := g.BagPos + i
+	if idx >= 14 {
+		return KindNone
+	}
+	return g.Bag[idx]
+}
+
+// DropIntervalNs returns gravity tick duration for the current level (Level 1 = 750ms -> Level 15 = 65ms).
+func (g const *State) DropIntervalNs() u64 {
+	lvl := g.Level
+	if lvl < 1 {
+		lvl = 1
+	}
+	if lvl >= 15 {
+		return 65 * Millisecond
+	}
+	ms := u64(750) - u64(lvl-1)*48
+	if ms < 65 {
+		ms = 65
+	}
+	return ms * Millisecond
+}
+
+func (g const *State) fits(kind u8, rot u8, px i32, py i32) bool {
+	cells := PieceCells(kind, rot)
+	for i := usize(0); i < 4; i++ {
+		x := px + cells[i].X
+		y := py + cells[i].Y
+		if x < 0 || x >= i32(BoardW) || y < 0 || y >= i32(BoardH) {
+			return false
+		}
+		if g.Board[usize(y)][usize(x)] != KindNone {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *State) spawnPiece(kind u8) {
+	g.CurKind = kind
+	g.CurRot = 0
+	g.CurX = 3
+	g.CurY = 0
+	g.HoldUsed = false
+	if !g.fits(g.CurKind, g.CurRot, g.CurX, g.CurY) {
+		g.GameOver = true
+	}
+}
+
+// New initializes a fresh Tetris game seeded with seed and starting at startLevel (1..15).
+func New(seed u64, startLevel u32, highScore u64) State {
+	var g State
+	g.Rng = rand.New(seed)
+	g.HighScore = highScore
+	g.Level = startLevel
+	if g.Level < 1 {
+		g.Level = 1
+	}
+	if g.Level > 15 {
+		g.Level = 15
+	}
+	g.Combo = -1
+	g.fillBagHalf(0)
+	g.fillBagHalf(7)
+	g.BagPos = 0
+	first := g.nextFromBag()
+	g.spawnPiece(first)
+	return g
+}
+
+// Restart resets the board while preserving HighScore and advancing the RNG.
+func (g *State) Restart(startLevel u32) {
+	hs := g.HighScore
+	seed := g.Rng.NextU64()
+	*g = New(seed, startLevel, hs)
+}
+
+func (g *State) addScore(pts u64) {
+	g.Score += pts
+	if g.Score > g.HighScore {
+		g.HighScore = g.Score
+	}
+}
+
+// Move shifts the active piece horizontally (dx = -1 or +1).
+func (g *State) Move(dx i32) bool {
+	if g.GameOver || g.Paused {
+		return false
+	}
+	if g.fits(g.CurKind, g.CurRot, g.CurX+dx, g.CurY) {
+		g.CurX += dx
+		return true
+	}
+	return false
+}
+
+// SoftDrop moves the active piece down by 1 row (+1 point per cell).
+func (g *State) SoftDrop() bool {
+	if g.GameOver || g.Paused {
+		return false
+	}
+	if g.fits(g.CurKind, g.CurRot, g.CurX, g.CurY+1) {
+		g.CurY++
+		g.GravityNs = 0
+		g.addScore(1)
+		return true
+	}
+	g.lockAndClear()
+	return false
+}
+
+// GhostY returns the lowest valid Y coordinate for the active piece (for ghost rendering & hard drop).
+func (g const *State) GhostY() i32 {
+	gy := g.CurY
+	for step := usize(0); step < BoardH; step++ {
+		if g.fits(g.CurKind, g.CurRot, g.CurX, gy+1) {
+			gy++
+		} else {
+			break
+		}
+	}
+	return gy
+}
+
+// HardDrop drops the piece immediately to GhostY (+2 points per row) and locks it.
+func (g *State) HardDrop() {
+	if g.GameOver || g.Paused {
+		return
+	}
+	gy := g.GhostY()
+	if gy > g.CurY {
+		g.addScore(u64(gy-g.CurY) * 2)
+		g.CurY = gy
+	}
+	g.GravityNs = 0
+	g.lockAndClear()
+}
+
+// Rotate rotates the active piece CW (dir = +1) or CCW (dir = -1) with SRS wall kicks.
+func (g *State) Rotate(dir i32) bool {
+	if g.GameOver || g.Paused || g.CurKind == KindO {
+		return false
+	}
+	var newRot u8 = 0
+	if dir > 0 {
+		newRot = (g.CurRot + 1) & 3
+	} else {
+		newRot = (g.CurRot + 3) & 3
+	}
+	// Try standard SRS wall kick offsets (dx, dy)
+	kicks := [5]Cell{
+		Cell{X: 0, Y: 0},
+		Cell{X: -1, Y: 0},
+		Cell{X: 1, Y: 0},
+		Cell{X: 0, Y: -1},
+		Cell{X: -2, Y: 0},
+	}
+	if g.CurKind == KindI {
+		kicks = [5]Cell{
+			Cell{X: 0, Y: 0},
+			Cell{X: -2, Y: 0},
+			Cell{X: 2, Y: 0},
+			Cell{X: -1, Y: 0},
+			Cell{X: 1, Y: 0},
+		}
+	}
+	for i := usize(0); i < 5; i++ {
+		nx := g.CurX + kicks[i].X
+		ny := g.CurY + kicks[i].Y
+		if g.fits(g.CurKind, newRot, nx, ny) {
+			g.CurX = nx
+			g.CurY = ny
+			g.CurRot = newRot
+			return true
+		}
+	}
+	return false
+}
+
+// Hold swaps the active piece with the Hold slot (allowed once per turn).
+func (g *State) Hold() bool {
+	if g.GameOver || g.Paused || g.HoldUsed {
+		return false
+	}
+	cur := g.CurKind
+	if g.HoldKind == KindNone {
+		g.HoldKind = cur
+		nxt := g.nextFromBag()
+		g.spawnPiece(nxt)
+	} else {
+		swap := g.HoldKind
+		g.HoldKind = cur
+		g.spawnPiece(swap)
+	}
+	g.HoldUsed = true
+	return true
+}
+
+func (g *State) lockAndClear() {
+	cells := PieceCells(g.CurKind, g.CurRot)
+	for i := usize(0); i < 4; i++ {
+		x := g.CurX + cells[i].X
+		y := g.CurY + cells[i].Y
+		if x >= 0 && x < i32(BoardW) && y >= 0 && y < i32(BoardH) {
+			g.Board[usize(y)][usize(x)] = g.CurKind
+		}
+	}
+
+	// Compact full lines bottom-to-top
+	var cleared u32 = 0
+	var writeRow i32 = i32(BoardH) - 1
+	for step := usize(0); step < BoardH; step++ {
+		r := i32(BoardH) - 1 - i32(step)
+		full := true
+		for c := usize(0); c < BoardW; c++ {
+			if g.Board[usize(r)][c] == KindNone {
+				full = false
+				break
+			}
+		}
+		if full {
+			cleared++
+		} else {
+			if writeRow != r {
+				for c := usize(0); c < BoardW; c++ {
+					g.Board[usize(writeRow)][c] = g.Board[usize(r)][c]
+				}
+			}
+			writeRow--
+		}
+	}
+	for r := i32(0); r <= writeRow; r++ {
+		for c := usize(0); c < BoardW; c++ {
+			g.Board[usize(r)][c] = KindNone
+		}
+	}
+
+	g.LastClear = cleared
+	if cleared > 0 {
+		g.Lines += cleared
+		g.Combo++
+		var basePts u64 = 100
+		if cleared == 2 {
+			basePts = 300
+		} else if cleared == 3 {
+			basePts = 500
+		} else if cleared >= 4 {
+			basePts = 800
+			if g.Back2Back {
+				basePts = 1200
+			}
+			g.Back2Back = true
+		} else {
+			g.Back2Back = false
+		}
+		comboBonus := u64(0)
+		if g.Combo > 0 {
+			comboBonus = u64(g.Combo) * 50
+		}
+		g.addScore((basePts + comboBonus) * u64(g.Level))
+		newLevel := 1 + g.Lines/10
+		if newLevel > 15 {
+			newLevel = 15
+		}
+		if newLevel > g.Level {
+			g.Level = newLevel
+		}
+	} else {
+		g.Combo = -1
+	}
+
+	nxt := g.nextFromBag()
+	g.spawnPiece(nxt)
+}
+
+// Tick advances game gravity by dtNs nanoseconds.
+func (g *State) Tick(dtNs u64) {
+	if g.GameOver || g.Paused {
+		return
+	}
+	g.GravityNs += dtNs
+	interval := g.DropIntervalNs()
+	if g.GravityNs >= interval {
+		g.GravityNs -= interval
+		if g.fits(g.CurKind, g.CurRot, g.CurX, g.CurY+1) {
+			g.CurY++
+		} else {
+			g.lockAndClear()
+		}
+	}
+}
