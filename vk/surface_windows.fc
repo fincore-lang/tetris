@@ -1,0 +1,48 @@
+package vk
+
+import "github.com/rosenk/finc-vulkan"
+
+const VK_STRUCTURE_TYPE_WIN32_SURFACE_CI u32 = 1000009000
+
+type Win32SurfaceCreateInfoKHR struct {
+	sType     u32
+	_pad0     u32
+	pNext     u64
+	flags     u32
+	_pad1     u32
+	hinstance u64
+	hwnd      u64
+}
+
+extern "kernel32$GetModuleHandleA" func winGetModuleHandleA(moduleName u64) u64
+extern "vkCreateWin32SurfaceKHR" func vkCreateWin32SurfaceKHR(instance u64, pCreateInfo *Win32SurfaceCreateInfoKHR, pAllocator u64, pSurface *u64) i32
+extern "vkDestroySurfaceKHR" func vkDestroySurfaceKHR(instance u64, surface u64, pAllocator u64)
+
+var winVkExtNames [2]u64
+
+func platformVulkanExtensions(outCount *u32) u64 with Div {
+	unsafe {
+		winVkExtNames[0] = cstr("VK_KHR_surface")
+		winVkExtNames[1] = cstr("VK_KHR_win32_surface")
+		*outCount = 2
+		return ptrAddr(&winVkExtNames[0])
+	}
+}
+
+func platformCreateSurface(winHandle u64, instance u64, outSurface *u64) bool with Div {
+	unsafe {
+		hinst := winGetModuleHandleA(0)
+		ci := Win32SurfaceCreateInfoKHR{
+			sType:     VK_STRUCTURE_TYPE_WIN32_SURFACE_CI,
+			hinstance: hinst,
+			hwnd:      winHandle,
+		}
+		return vkCreateWin32SurfaceKHR(instance, &ci, 0, outSurface) == vulkan.VK_SUCCESS
+	}
+}
+
+func platformDestroySurface(instance u64, surface u64) with Div {
+	unsafe {
+		vkDestroySurfaceKHR(instance, surface, 0)
+	}
+}

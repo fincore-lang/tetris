@@ -25,6 +25,7 @@ External Vulkan and SDL3 bindings are fetched directly from GitHub via `finc get
 
 ## Build & Run
 ```sh
-make test   # finc get (from GitHub) + compile GLSL -> SPIR-V + finc build + self-test
-make run    # launch the Vulkan Tetris window!
+make test      # Linux: finc get + compile GLSL -> SPIR-V + finc build + self-test
+make run       # Linux: launch the Vulkan + SDL3 Tetris window
+make build-win # Windows: zero-toolchain native PE32+ finc-tetris.exe (user32.dll + vulkan-1.dll, zero SDL3.dll)
 ```

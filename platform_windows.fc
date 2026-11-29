@@ -1,0 +1,238 @@
+package main
+
+// Native Win32 window & input layer (user32.dll + kernel32.dll — ZERO SDL3.dll!).
+import "github.com/rosenk/finc-tetris/game"
+
+const (
+	WS_OVERLAPPEDWINDOW u32 = 0x00CF0000
+	WS_VISIBLE          u32 = 0x10000000
+	CW_USEDEFAULT       i32 = -2147483648
+	CS_OWNDC_V_H        u32 = 0x0023
+	IDC_ARROW           u64 = 32512
+	PM_REMOVE           u32 = 1
+	SW_SHOW             i32 = 5
+
+	WM_QUIT    u32 = 0x0012
+	WM_KEYDOWN u32 = 0x0100
+
+	VK_RETURN u64 = 0x0D
+	VK_ESCAPE u64 = 0x1B
+	VK_SPACE  u64 = 0x20
+	VK_LEFT   u64 = 0x25
+	VK_UP     u64 = 0x26
+	VK_RIGHT  u64 = 0x27
+	VK_DOWN   u64 = 0x28
+)
+
+// Exact Microsoft x64 ABI WNDCLASSEXA (80 bytes)
+type WndClassExA struct {
+	cbSize        u32
+	style         u32
+	lpfnWndProc   u64
+	cbClsExtra    i32
+	cbWndExtra    i32
+	hInstance     u64
+	hIcon         u64
+	hCursor       u64
+	hbrBackground u64
+	lpszMenuName  u64
+	lpszClassName u64
+	hIconSm       u64
+}
+
+// Exact Microsoft x64 ABI RECT (16 bytes)
+type WinRect struct {
+	left   i32
+	top    i32
+	right  i32
+	bottom i32
+}
+
+// Exact Microsoft x64 ABI MSG (48 bytes)
+type WinMsg struct {
+	hwnd    u64
+	message u32
+	_pad0   u32
+	wParam  u64
+	lParam  i64
+	time    u32
+	ptX     i32
+	ptY     i32
+	_pad1   u32
+}
+
+extern "kernel32$GetModuleHandleA" func winGetModuleHandle(name u64) u64
+extern "kernel32$GetProcAddress" func winGetProcAddress(hmod u64, procName u64) u64
+extern "user32$LoadCursorA" func winLoadCursor(hinst u64, cursorID u64) u64
+extern "user32$RegisterClassExA" func winRegisterClassEx(wc *WndClassExA) u16
+extern "user32$AdjustWindowRect" func winAdjustWindowRect(rc *WinRect, style u32, hasMenu i32) i32
+extern "user32$CreateWindowExA" func winCreateWindowEx(
+	exStyle u32,
+	className u64,
+	windowName u64,
+	style u32,
+	x i32,
+	y i32,
+	w i32,
+	h i32,
+	parent u64,
+	menu u64,
+	hinst u64,
+	param u64,
+) u64
+extern "user32$ShowWindow" func winShowWindow(hwnd u64, cmd i32) i32
+extern "user32$DestroyWindow" func winDestroyWindow(hwnd u64) i32
+extern "user32$IsWindow" func winIsWindow(hwnd u64) i32
+extern "user32$GetClientRect" func winGetClientRect(hwnd u64, rc *WinRect) i32
+extern "user32$PeekMessageA" func winPeekMessage(msg *WinMsg, hwnd u64, minMsg u32, maxMsg u32, remove u32) i32
+extern "user32$TranslateMessage" func winTranslateMessage(msg *WinMsg) i32
+extern "user32$DispatchMessageA" func winDispatchMessage(msg *WinMsg) i64
+
+type PlatformWin struct {
+	hwnd  u64
+	lastW u32
+	lastH u32
+}
+
+func (w *PlatformWin) Open(width i32, height i32) bool with Div {
+	unsafe {
+		hinst := winGetModuleHandle(0)
+		user32Mod := winGetModuleHandle(cstr("user32.dll"))
+		defProc := winGetProcAddress(user32Mod, cstr("DefWindowProcA"))
+		if defProc == 0 {
+			return false
+		}
+		clsName := cstr("FinCoreTetrisWnd")
+		wc := WndClassExA{
+			cbSize:        80,
+			style:         CS_OWNDC_V_H,
+			lpfnWndProc:   defProc,
+			hInstance:     hinst,
+			hCursor:       winLoadCursor(0, IDC_ARROW),
+			lpszClassName: clsName,
+		}
+		_ = winRegisterClassEx(&wc)
+
+		rc := WinRect{left: 0, top: 0, right: width, bottom: height}
+		_ = winAdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, 0)
+		winW := rc.right - rc.left
+		winH := rc.bottom - rc.top
+
+		w.hwnd = winCreateWindowEx(
+			0,
+			clsName,
+			cstr("FinCore Vulkan Tetris"),
+			WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+			CW_USEDEFAULT,
+			CW_USEDEFAULT,
+			winW,
+			winH,
+			0,
+			0,
+			hinst,
+			0,
+		)
+		if w.hwnd == 0 {
+			return false
+		}
+		_ = winShowWindow(w.hwnd, SW_SHOW)
+		cw, ch := w.PixelSize()
+		w.lastW = cw
+		w.lastH = ch
+		return true
+	}
+}
+
+func (w *PlatformWin) Drop() with Div {
+	unsafe {
+		if w.hwnd != 0 && winIsWindow(w.hwnd) != 0 {
+			_ = winDestroyWindow(w.hwnd)
+		}
+		w.hwnd = 0
+	}
+}
+
+func (w const *PlatformWin) NativeHandle() u64 {
+	return w.hwnd
+}
+
+func (w *PlatformWin) PixelSize() (u32, u32) with Div {
+	var rc WinRect
+	unsafe {
+		_ = winGetClientRect(w.hwnd, &rc)
+	}
+	cw := rc.right - rc.left
+	ch := rc.bottom - rc.top
+	if cw < 0 {
+		cw = 0
+	}
+	if ch < 0 {
+		ch = 0
+	}
+	return u32(cw), u32(ch)
+}
+
+func (w *PlatformWin) PollEvents(st *game.State, fs FS, savedHigh *u64, startLvl u32, needResize *bool) bool with Div {
+	running := true
+	unsafe {
+		var msg WinMsg
+		for winPeekMessage(&msg, 0, 0, 0, PM_REMOVE) != 0 {
+			if msg.message == WM_QUIT {
+				running = false
+			} else if msg.message == WM_KEYDOWN {
+				vk := msg.wParam
+				isRepeat := (msg.lParam & 0x40000000) != 0
+				if vk == VK_ESCAPE || vk == u64('Q') {
+					running = false
+				} else if vk == VK_LEFT || vk == u64('A') {
+					_ = st.Move(-1)
+				} else if vk == VK_RIGHT || vk == u64('D') {
+					_ = st.Move(1)
+				} else if vk == VK_DOWN || vk == u64('S') {
+					_ = st.SoftDrop()
+				} else if vk == VK_UP || vk == u64('W') || vk == u64('X') {
+					if !isRepeat {
+						_ = st.Rotate(1)
+					}
+				} else if vk == u64('Z') {
+					if !isRepeat {
+						_ = st.Rotate(-1)
+					}
+				} else if vk == VK_SPACE {
+					if !isRepeat {
+						st.HardDrop()
+					}
+				} else if vk == u64('C') {
+					if !isRepeat {
+						_ = st.Hold()
+					}
+				} else if vk == u64('P') {
+					if !isRepeat && !st.GameOver {
+						st.Paused = !st.Paused
+					}
+				} else if vk == u64('R') || (vk == VK_RETURN && st.GameOver) {
+					if !isRepeat {
+						if st.HighScore > *savedHigh {
+							*savedHigh = st.HighScore
+							saveHighScore(fs, *savedHigh)
+						}
+						st.Restart(startLvl)
+					}
+				}
+			}
+			_ = winTranslateMessage(&msg)
+			_ = winDispatchMessage(&msg)
+		}
+		if winIsWindow(w.hwnd) == 0 {
+			running = false
+		} else {
+			cw, ch := w.PixelSize()
+			if cw > 0 && ch > 0 && (cw != w.lastW || ch != w.lastH) {
+				w.lastW = cw
+				w.lastH = ch
+				*needResize = true
+			}
+		}
+	}
+	return running
+}

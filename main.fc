@@ -1,9 +1,9 @@
-// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 + SDL3 (zero GC).
+// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 (zero GC).
+// Linux: SDL3 + Vulkan. Windows: Native Win32 (user32.dll) + Vulkan (vulkan-1.dll), ZERO SDL3.dll!
 // GLSL 450 shaders are compiled to SPIR-V and embedded directly in .rodata via embedBytes.
 package main
 
 import (
-	"github.com/rosenk/finc-sdl3"
 	"github.com/rosenk/finc-tetris/game"
 	"github.com/rosenk/finc-tetris/vk"
 	"std/flag"
@@ -232,7 +232,7 @@ func renderGame(ren *vk.Renderer, st const *game.State, showGhost bool) with Div
 // ---------------------------------------------------------------------------
 // Headless Self-Test (`--test` verifies SRS mechanics + embedded SPIR-V shaders)
 
-driver func runSelfTest(io Stdio) error {
+func runSelfTest(io Stdio) error with Div {
 	// 1. Verify embedded SPIR-V magic header (0x07230203 LE: 0x03, 0x02, 0x23, 0x07)
 	spvOk := len(vertShaderSPV) >= 20 && len(fragShaderSPV) >= 20 &&
 		vertShaderSPV[0] == 0x03 && vertShaderSPV[1] == 0x02 && vertShaderSPV[2] == 0x23 && vertShaderSPV[3] == 0x07 &&
@@ -287,122 +287,64 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	showGhost := !cli.GetBool(fNoGhost)
 	savedHigh := loadHighScore(fs)
 
-	var sdlOk bool = false
-	var win u64 = 0
-	var pw i32 = 820
-	var ph i32 = 760
-	unsafe {
-		sdlOk = sdl3.Init(sdl3.INIT_VIDEO)
-		if !sdlOk {
-			_ = io.WriteStderr(strView("finc-tetris: SDL_Init failed\n"))
-			return ErrIO
+	var win PlatformWin
+	if !win.Open(820, 760) {
+		_ = io.WriteStderr(strView("finc-tetris: failed to open window\n"))
+		return ErrIO
+	}
+	pw, ph := win.PixelSize()
+
+	var ren vk.Renderer
+	if err := ren.Init(win.NativeHandle(), pw, ph, vertShaderSPV, fragShaderSPV); err != nil {
+		_ = io.WriteStderr(strView("finc-tetris: Vulkan init failed\n"))
+		return err
+	}
+
+	st := game.New(clock.UnixNs()^clock.Now(), startLvl, savedHigh)
+	lastNs := clock.Now()
+	needResize := false
+	running := true
+
+	for running {
+		running = win.PollEvents(&st, fs, &savedHigh, startLvl, &needResize)
+		if !running {
+			break
 		}
-		defer sdl3.Quit()
 
-		win = sdl3.CreateWindow(cstr("FinCore Vulkan Tetris"), 820, 760, sdl3.WINDOW_VULKAN|sdl3.WINDOW_RESIZABLE)
-		if win == 0 {
-			_ = io.WriteStderr(strView("finc-tetris: SDL_CreateWindow failed\n"))
-			return ErrIO
+		nowNs := clock.Now()
+		dtNs := nowNs - lastNs
+		lastNs = nowNs
+		if dtNs > 100*Millisecond {
+			dtNs = 100 * Millisecond
 		}
-		defer sdl3.DestroyWindow(win)
-		_ = sdl3.GetWindowSizeInPixels(win, &pw, &ph)
+		st.Tick(dtNs)
 
-		var ren vk.Renderer
-		if err := ren.Init(win, u32(pw), u32(ph), vertShaderSPV, fragShaderSPV); err != nil {
-			_ = io.WriteStderr(strView("finc-tetris: Vulkan init failed\n"))
-			return err
+		if needResize {
+			rw, rh := win.PixelSize()
+			if rw > 0 && rh > 0 {
+				_ = ren.RecreateSwapchain(rw, rh)
+				needResize = false
+			}
 		}
-		defer ren.Destroy()
 
-		st := game.New(clock.UnixNs()^clock.Now(), startLvl, savedHigh)
-		lastNs := clock.Now()
-		needResize := false
-		running := true
-
-		var ev sdl3.Event
-		for running {
-			for sdl3.PollEvent(&ev) {
-				if ev.Type == sdl3.EVENT_QUIT {
-					running = false
-				} else if ev.Type == sdl3.EVENT_WINDOW_RESIZED || ev.Type == sdl3.EVENT_WINDOW_PIXEL_SIZE_CHANGED {
+		if !needResize {
+			ready, ferr := ren.BeginFrame(0.045, 0.052, 0.085)
+			if ferr != nil {
+				break
+			}
+			if !ready {
+				needResize = true
+			} else {
+				renderGame(&ren, &st, showGhost)
+				if ren.EndFrame() {
 					needResize = true
-				} else if ev.Type == sdl3.EVENT_KEY_DOWN {
-					sc := ev.Scancode
-					if sc == sdl3.SCANCODE_ESCAPE || sc == sdl3.SCANCODE_Q {
-						running = false
-					} else if sc == sdl3.SCANCODE_LEFT || sc == sdl3.SCANCODE_A {
-						_ = st.Move(-1)
-					} else if sc == sdl3.SCANCODE_RIGHT || sc == sdl3.SCANCODE_D {
-						_ = st.Move(1)
-					} else if sc == sdl3.SCANCODE_DOWN || sc == sdl3.SCANCODE_S {
-						_ = st.SoftDrop()
-					} else if sc == sdl3.SCANCODE_UP || sc == sdl3.SCANCODE_W || sc == sdl3.SCANCODE_X {
-						if ev.Repeat == 0 {
-							_ = st.Rotate(1)
-						}
-					} else if sc == sdl3.SCANCODE_Z {
-						if ev.Repeat == 0 {
-							_ = st.Rotate(-1)
-						}
-					} else if sc == sdl3.SCANCODE_SPACE {
-						if ev.Repeat == 0 {
-							st.HardDrop()
-						}
-					} else if sc == sdl3.SCANCODE_C {
-						if ev.Repeat == 0 {
-							_ = st.Hold()
-						}
-					} else if sc == sdl3.SCANCODE_P {
-						if ev.Repeat == 0 && !st.GameOver {
-							st.Paused = !st.Paused
-						}
-					} else if sc == sdl3.SCANCODE_R || (sc == sdl3.SCANCODE_RETURN && st.GameOver) {
-						if ev.Repeat == 0 {
-							if st.HighScore > savedHigh {
-								savedHigh = st.HighScore
-								saveHighScore(fs, savedHigh)
-							}
-							st.Restart(startLvl)
-						}
-					}
-				}
-			}
-
-			nowNs := clock.Now()
-			dtNs := nowNs - lastNs
-			lastNs = nowNs
-			if dtNs > 100*Millisecond {
-				dtNs = 100 * Millisecond
-			}
-			st.Tick(dtNs)
-
-			if needResize {
-				_ = sdl3.GetWindowSizeInPixels(win, &pw, &ph)
-				if pw > 0 && ph > 0 {
-					_ = ren.RecreateSwapchain(u32(pw), u32(ph))
-					needResize = false
-				}
-			}
-
-			if !needResize {
-				ready, ferr := ren.BeginFrame(0.045, 0.052, 0.085)
-				if ferr != nil {
-					break
-				}
-				if !ready {
-					needResize = true
-				} else {
-					renderGame(&ren, &st, showGhost)
-					if ren.EndFrame() {
-						needResize = true
-					}
 				}
 			}
 		}
+	}
 
-		if st.HighScore > savedHigh {
-			saveHighScore(fs, st.HighScore)
-		}
+	if st.HighScore > savedHigh {
+		saveHighScore(fs, st.HighScore)
 	}
 	_ = strings.EqualStr(strView("ok"), "ok")
 	return nil

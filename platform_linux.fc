@@ -1,0 +1,113 @@
+package main
+
+import (
+	"github.com/rosenk/finc-sdl3"
+	"github.com/rosenk/finc-tetris/game"
+)
+
+type PlatformWin struct {
+	sdlWin u64
+	inited bool
+}
+
+func (w *PlatformWin) Open(width i32, height i32) bool with Div {
+	unsafe {
+		if !sdl3.Init(sdl3.INIT_VIDEO) {
+			return false
+		}
+		w.inited = true
+		w.sdlWin = sdl3.CreateWindow(cstr("FinCore Vulkan Tetris"), width, height, sdl3.WINDOW_VULKAN|sdl3.WINDOW_RESIZABLE)
+		if w.sdlWin == 0 {
+			sdl3.Quit()
+			w.inited = false
+			return false
+		}
+		return true
+	}
+}
+
+func (w *PlatformWin) Drop() with Div {
+	unsafe {
+		if w.sdlWin != 0 {
+			sdl3.DestroyWindow(w.sdlWin)
+			w.sdlWin = 0
+		}
+		if w.inited {
+			sdl3.Quit()
+			w.inited = false
+		}
+	}
+}
+
+func (w const *PlatformWin) NativeHandle() u64 {
+	return w.sdlWin
+}
+
+func (w *PlatformWin) PixelSize() (u32, u32) with Div {
+	var pw i32 = 820
+	var ph i32 = 760
+	unsafe {
+		_ = sdl3.GetWindowSizeInPixels(w.sdlWin, &pw, &ph)
+	}
+	if pw < 0 {
+		pw = 0
+	}
+	if ph < 0 {
+		ph = 0
+	}
+	return u32(pw), u32(ph)
+}
+
+func (w *PlatformWin) PollEvents(st *game.State, fs FS, savedHigh *u64, startLvl u32, needResize *bool) bool with Div {
+	running := true
+	unsafe {
+		var ev sdl3.Event
+		for sdl3.PollEvent(&ev) {
+			if ev.Type == sdl3.EVENT_QUIT {
+				running = false
+			} else if ev.Type == sdl3.EVENT_WINDOW_RESIZED || ev.Type == sdl3.EVENT_WINDOW_PIXEL_SIZE_CHANGED {
+				*needResize = true
+			} else if ev.Type == sdl3.EVENT_KEY_DOWN {
+				sc := ev.Scancode
+				if sc == sdl3.SCANCODE_ESCAPE || sc == sdl3.SCANCODE_Q {
+					running = false
+				} else if sc == sdl3.SCANCODE_LEFT || sc == sdl3.SCANCODE_A {
+					_ = st.Move(-1)
+				} else if sc == sdl3.SCANCODE_RIGHT || sc == sdl3.SCANCODE_D {
+					_ = st.Move(1)
+				} else if sc == sdl3.SCANCODE_DOWN || sc == sdl3.SCANCODE_S {
+					_ = st.SoftDrop()
+				} else if sc == sdl3.SCANCODE_UP || sc == sdl3.SCANCODE_W || sc == sdl3.SCANCODE_X {
+					if ev.Repeat == 0 {
+						_ = st.Rotate(1)
+					}
+				} else if sc == sdl3.SCANCODE_Z {
+					if ev.Repeat == 0 {
+						_ = st.Rotate(-1)
+					}
+				} else if sc == sdl3.SCANCODE_SPACE {
+					if ev.Repeat == 0 {
+						st.HardDrop()
+					}
+				} else if sc == sdl3.SCANCODE_C {
+					if ev.Repeat == 0 {
+						_ = st.Hold()
+					}
+				} else if sc == sdl3.SCANCODE_P {
+					if ev.Repeat == 0 && !st.GameOver {
+						st.Paused = !st.Paused
+					}
+				} else if sc == sdl3.SCANCODE_R || (sc == sdl3.SCANCODE_RETURN && st.GameOver) {
+					if ev.Repeat == 0 {
+						if st.HighScore > *savedHigh {
+							*savedHigh = st.HighScore
+							saveHighScore(fs, *savedHigh)
+						}
+						st.Restart(startLvl)
+					}
+				}
+			}
+		}
+	}
+	return running
+}
