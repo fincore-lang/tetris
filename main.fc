@@ -1,6 +1,7 @@
-// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 (zero GC).
+// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 (zero GC, zero glslc).
 // Linux: SDL3 + Vulkan. Windows: Native Win32 (user32.dll) + Vulkan (vulkan-1.dll), ZERO SDL3.dll!
-// GLSL 450 shaders are compiled to SPIR-V and embedded directly in .rodata via embedBytes.
+// Vertex & fragment shaders are written in pure total FinCore (`shaders.fc`) and compiled
+// directly to SPIR-V 1.3 bytecode into `.rodata` via `spirvBytes(...)`.
 package main
 
 import (
@@ -10,10 +11,6 @@ import (
 	"std/json"
 	"std/strings"
 )
-
-// Embedded SPIR-V shaders (zero external asset files at runtime!)
-const vertShaderSPV = embedBytes("shaders/quad.vert.spv")
-const fragShaderSPV = embedBytes("shaders/quad.frag.spv")
 
 // ---------------------------------------------------------------------------
 // High-Score JSON Persistence
@@ -234,6 +231,8 @@ func renderGame(ren *vk.Renderer, st const *game.State, showGhost bool) with Div
 
 func runSelfTest(io Stdio) error with Div {
 	// 1. Verify embedded SPIR-V magic header (0x07230203 LE: 0x03, 0x02, 0x23, 0x07)
+	vertShaderSPV := spirvBytes(QuadVert)
+	fragShaderSPV := spirvBytes(QuadFrag)
 	spvOk := len(vertShaderSPV) >= 20 && len(fragShaderSPV) >= 20 &&
 		vertShaderSPV[0] == 0x03 && vertShaderSPV[1] == 0x02 && vertShaderSPV[2] == 0x23 && vertShaderSPV[3] == 0x07 &&
 		fragShaderSPV[0] == 0x03 && fragShaderSPV[1] == 0x02 && fragShaderSPV[2] == 0x23 && fragShaderSPV[3] == 0x07
@@ -295,7 +294,9 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	pw, ph := win.PixelSize()
 
 	var ren vk.Renderer
-	if err := ren.Init(win.NativeHandle(), pw, ph, vertShaderSPV, fragShaderSPV); err != nil {
+	vertSpv := spirvBytes(QuadVert)
+	fragSpv := spirvBytes(QuadFrag)
+	if err := ren.Init(win.NativeHandle(), pw, ph, vertSpv, fragSpv); err != nil {
 		_ = io.WriteStderr(strView("finc-tetris: Vulkan init failed\n"))
 		return err
 	}
