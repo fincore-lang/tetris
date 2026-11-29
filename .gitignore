@@ -2,3 +2,6 @@ finc-tetris
 finc-tetris.exe
 shaders/*.spv
 .finc_tetris_score.json
+
+finc-tetris.html
+*.fcpatch

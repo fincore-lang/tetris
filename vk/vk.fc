@@ -250,6 +250,125 @@ func (r *Renderer) destroySwapchain() with Div {
 	}
 }
 
+func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, outPipe *u64) error with Div {
+	unsafe {
+		var vertMod u64 = 0
+		var fragMod u64 = 0
+		vci := vulkan.ShaderModuleCreateInfo{
+			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
+			codeSize: len(vertSpv),
+			pCode:    slicePtr(vertSpv),
+		}
+		fci := vulkan.ShaderModuleCreateInfo{
+			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
+			codeSize: len(fragSpv),
+			pCode:    slicePtr(fragSpv),
+		}
+		if vulkan.CreateShaderModule(r.device, &vci, 0, &vertMod) != vulkan.VK_SUCCESS {
+			return ErrIO
+		}
+		if vulkan.CreateShaderModule(r.device, &fci, 0, &fragMod) != vulkan.VK_SUCCESS {
+			vulkan.DestroyShaderModule(r.device, vertMod, 0)
+			return ErrIO
+		}
+
+		stages := [2]vulkan.PipelineShaderStageCreateInfo{
+			vulkan.PipelineShaderStageCreateInfo{
+				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
+				stage:  vulkan.VK_SHADER_STAGE_VERTEX_BIT,
+				module: vertMod,
+				pName:  cstr("main"),
+			},
+			vulkan.PipelineShaderStageCreateInfo{
+				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
+				stage:  vulkan.VK_SHADER_STAGE_FRAGMENT_BIT,
+				module: fragMod,
+				pName:  cstr("main"),
+			},
+		}
+		vtxIn := vulkan.PipelineVertexInputStateCreateInfo{sType: vulkan.VK_STRUCTURE_TYPE_VTX_IN_CI}
+		ia := vulkan.PipelineInputAssemblyStateCreateInfo{
+			sType:    vulkan.VK_STRUCTURE_TYPE_IA_CI,
+			topology: vulkan.VK_PRIMITIVE_TRIANGLE_LIST,
+		}
+		vpState := vulkan.PipelineViewportStateCreateInfo{
+			sType:         vulkan.VK_STRUCTURE_TYPE_VP_CI,
+			viewportCount: 1,
+			scissorCount:  1,
+		}
+		rast := vulkan.PipelineRasterizationStateCreateInfo{
+			sType:       vulkan.VK_STRUCTURE_TYPE_RAST_CI,
+			polygonMode: vulkan.VK_POLYGON_MODE_FILL,
+			cullMode:    vulkan.VK_CULL_MODE_NONE,
+			frontFace:   vulkan.VK_FRONT_FACE_CLOCKWISE,
+			lineWidth:   1.0,
+		}
+		ms := vulkan.PipelineMultisampleStateCreateInfo{
+			sType:                vulkan.VK_STRUCTURE_TYPE_MS_CI,
+			rasterizationSamples: vulkan.VK_SAMPLE_COUNT_1_BIT,
+		}
+		cbAtt := vulkan.PipelineColorBlendAttachmentState{
+			colorWriteMask: vulkan.VK_COLOR_COMPONENT_RGBA,
+		}
+		cb := vulkan.PipelineColorBlendStateCreateInfo{
+			sType:           vulkan.VK_STRUCTURE_TYPE_BLEND_CI,
+			attachmentCount: 1,
+			pAttachments:    ptrAddr(&cbAtt),
+		}
+		dynStates := [2]u32{vulkan.VK_DYNAMIC_STATE_VIEWPORT, vulkan.VK_DYNAMIC_STATE_SCISSOR}
+		dyn := vulkan.PipelineDynamicStateCreateInfo{
+			sType:             vulkan.VK_STRUCTURE_TYPE_DYN_CI,
+			dynamicStateCount: 2,
+			pDynamicStates:    ptrAddr(&dynStates[0]),
+		}
+		pipeInfo := vulkan.GraphicsPipelineCreateInfo{
+			sType:               vulkan.VK_STRUCTURE_TYPE_GFX_PIPE_CI,
+			stageCount:          2,
+			pStages:             ptrAddr(&stages[0]),
+			pVertexInputState:   ptrAddr(&vtxIn),
+			pInputAssemblyState: ptrAddr(&ia),
+			pViewportState:      ptrAddr(&vpState),
+			pRasterizationState: ptrAddr(&rast),
+			pMultisampleState:   ptrAddr(&ms),
+			pColorBlendState:    ptrAddr(&cb),
+			pDynamicState:       ptrAddr(&dyn),
+			layout:              r.pipeLayout,
+			renderPass:          r.renderPass,
+			subpass:             0,
+			basePipelineIndex:   -1,
+		}
+		pipeRes := vulkan.CreateGraphicsPipelines(r.device, 0, 1, &pipeInfo, 0, outPipe)
+		vulkan.DestroyShaderModule(r.device, vertMod, 0)
+		vulkan.DestroyShaderModule(r.device, fragMod, 0)
+		if pipeRes != vulkan.VK_SUCCESS {
+			return ErrIO
+		}
+		return nil
+	}
+}
+
+// ReloadShaders atomically replaces the active Vulkan graphics pipeline with newly
+// live-patched SPIR-V vertex and fragment shaders without closing the window or
+// losing game state.
+func (r *Renderer) ReloadShaders(vertSpv const []byte, fragSpv const []byte) error with Div {
+	unsafe {
+		if r.device == 0 || r.pipeLayout == 0 || r.renderPass == 0 {
+			return ErrIO
+		}
+		_ = vulkan.DeviceWaitIdle(r.device)
+		oldPipe := r.pipeline
+		var newPipe u64 = 0
+		if err := r.buildPipeline(vertSpv, fragSpv, &newPipe); err != nil {
+			return err
+		}
+		r.pipeline = newPipe
+		if oldPipe != 0 {
+			vulkan.DestroyPipeline(r.device, oldPipe, 0)
+		}
+		return nil
+	}
+}
+
 // Init creates a full Vulkan instance, surface, logical device, swapchain, and
 // graphics pipeline using the provided SPIR-V vertex & fragment shader bytes.
 func (r *Renderer) Init(
@@ -354,27 +473,6 @@ func (r *Renderer) Init(
 			return err
 		}
 
-		// Shader modules from embedded SPIR-V bytes
-		var vertMod u64 = 0
-		var fragMod u64 = 0
-		vci := vulkan.ShaderModuleCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
-			codeSize: len(vertSpv),
-			pCode:    slicePtr(vertSpv),
-		}
-		fci := vulkan.ShaderModuleCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
-			codeSize: len(fragSpv),
-			pCode:    slicePtr(fragSpv),
-		}
-		if vulkan.CreateShaderModule(r.device, &vci, 0, &vertMod) != vulkan.VK_SUCCESS {
-			return ErrIO
-		}
-		if vulkan.CreateShaderModule(r.device, &fci, 0, &fragMod) != vulkan.VK_SUCCESS {
-			vulkan.DestroyShaderModule(r.device, vertMod, 0)
-			return ErrIO
-		}
-
 		// Pipeline layout with 32-byte PushData constants
 		pcr := vulkan.PushConstantRange{
 			stageFlags: vulkan.VK_SHADER_STAGE_VERT_FRAG,
@@ -387,81 +485,11 @@ func (r *Renderer) Init(
 			pPushConstantRanges:    ptrAddr(&pcr),
 		}
 		if vulkan.CreatePipelineLayout(r.device, &plInfo, 0, &r.pipeLayout) != vulkan.VK_SUCCESS {
-			vulkan.DestroyShaderModule(r.device, vertMod, 0)
-			vulkan.DestroyShaderModule(r.device, fragMod, 0)
 			return ErrIO
 		}
 
-		stages := [2]vulkan.PipelineShaderStageCreateInfo{
-			vulkan.PipelineShaderStageCreateInfo{
-				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
-				stage:  vulkan.VK_SHADER_STAGE_VERTEX_BIT,
-				module: vertMod,
-				pName:  cstr("main"),
-			},
-			vulkan.PipelineShaderStageCreateInfo{
-				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
-				stage:  vulkan.VK_SHADER_STAGE_FRAGMENT_BIT,
-				module: fragMod,
-				pName:  cstr("main"),
-			},
-		}
-		vtxIn := vulkan.PipelineVertexInputStateCreateInfo{sType: vulkan.VK_STRUCTURE_TYPE_VTX_IN_CI}
-		ia := vulkan.PipelineInputAssemblyStateCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_IA_CI,
-			topology: vulkan.VK_PRIMITIVE_TRIANGLE_LIST,
-		}
-		vpState := vulkan.PipelineViewportStateCreateInfo{
-			sType:         vulkan.VK_STRUCTURE_TYPE_VP_CI,
-			viewportCount: 1,
-			scissorCount:  1,
-		}
-		rast := vulkan.PipelineRasterizationStateCreateInfo{
-			sType:       vulkan.VK_STRUCTURE_TYPE_RAST_CI,
-			polygonMode: vulkan.VK_POLYGON_MODE_FILL,
-			cullMode:    vulkan.VK_CULL_MODE_NONE,
-			frontFace:   vulkan.VK_FRONT_FACE_CLOCKWISE,
-			lineWidth:   1.0,
-		}
-		ms := vulkan.PipelineMultisampleStateCreateInfo{
-			sType:                vulkan.VK_STRUCTURE_TYPE_MS_CI,
-			rasterizationSamples: vulkan.VK_SAMPLE_COUNT_1_BIT,
-		}
-		cbAtt := vulkan.PipelineColorBlendAttachmentState{
-			colorWriteMask: vulkan.VK_COLOR_COMPONENT_RGBA,
-		}
-		cb := vulkan.PipelineColorBlendStateCreateInfo{
-			sType:           vulkan.VK_STRUCTURE_TYPE_BLEND_CI,
-			attachmentCount: 1,
-			pAttachments:    ptrAddr(&cbAtt),
-		}
-		dynStates := [2]u32{vulkan.VK_DYNAMIC_STATE_VIEWPORT, vulkan.VK_DYNAMIC_STATE_SCISSOR}
-		dyn := vulkan.PipelineDynamicStateCreateInfo{
-			sType:             vulkan.VK_STRUCTURE_TYPE_DYN_CI,
-			dynamicStateCount: 2,
-			pDynamicStates:    ptrAddr(&dynStates[0]),
-		}
-		pipeInfo := vulkan.GraphicsPipelineCreateInfo{
-			sType:               vulkan.VK_STRUCTURE_TYPE_GFX_PIPE_CI,
-			stageCount:          2,
-			pStages:             ptrAddr(&stages[0]),
-			pVertexInputState:   ptrAddr(&vtxIn),
-			pInputAssemblyState: ptrAddr(&ia),
-			pViewportState:      ptrAddr(&vpState),
-			pRasterizationState: ptrAddr(&rast),
-			pMultisampleState:   ptrAddr(&ms),
-			pColorBlendState:    ptrAddr(&cb),
-			pDynamicState:       ptrAddr(&dyn),
-			layout:              r.pipeLayout,
-			renderPass:          r.renderPass,
-			subpass:             0,
-			basePipelineIndex:   -1,
-		}
-		pipeRes := vulkan.CreateGraphicsPipelines(r.device, 0, 1, &pipeInfo, 0, &r.pipeline)
-		vulkan.DestroyShaderModule(r.device, vertMod, 0)
-		vulkan.DestroyShaderModule(r.device, fragMod, 0)
-		if pipeRes != vulkan.VK_SUCCESS {
-			return ErrIO
+		if err := r.buildPipeline(vertSpv, fragSpv, &r.pipeline); err != nil {
+			return err
 		}
 
 		// Command pool & primary command buffer

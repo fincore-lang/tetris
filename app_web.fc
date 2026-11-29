@@ -1,0 +1,237 @@
+// WebGPU + WebAssembly Browser Target (`finc build --target=web -o finc-tetris.html .`)
+// Runs the EXACT same `game/` SRS engine, `render.fc` HUD, and `shaders.fc` (compiled to
+// WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
+package main
+
+import "github.com/rosenk/finc-tetris/game"
+
+extern "fc_web_init" func webInit(w i32, h i32, titlePtr u64, titleLen usize) i32
+extern "fc_web_begin_frame" func webBeginFrame(r f32, g f32, b f32)
+extern "fc_web_draw_quad" func webDrawQuad(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32)
+extern "fc_web_end_frame" func webEndFrame()
+extern "fc_web_pixel_w" func webPixelW() i32
+extern "fc_web_pixel_h" func webPixelH() i32
+extern "fc_web_poll_event" func webPollEvent(outKind *u32, outKey *u32, outRep *u32) i32
+extern "fc_web_now_ns" func webNowNs() u64
+extern "fc_web_storage_get" func webStorageGet(kPtr u64, kLen usize, dstPtr u64, dstCap usize) usize
+extern "fc_web_storage_set" func webStorageSet(kPtr u64, kLen usize, vPtr u64, vLen usize)
+
+var (
+	webState     game.State
+	webInput     inputState
+	webSavedHigh u64
+	webViewW     f32
+	webViewH     f32
+)
+
+type renderCtx struct {
+	w f32
+	h f32
+}
+
+func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Div {
+	if c.w <= 0.0 || c.h <= 0.0 {
+		return
+	}
+	unsafe {
+		webDrawQuad(x/c.w, y/c.h, w/c.w, h/c.h, r, g, b, mode)
+	}
+}
+
+func loadWebHighScore() u64 with Div {
+	key := strBytes("finc_tetris_high")
+	var buf [32]byte
+	var n usize = 0
+	unsafe {
+		n = webStorageGet(slicePtr(key), len(key), ptrAddr(&buf[0]), len(buf))
+	}
+	if n == 0 {
+		return 0
+	}
+	var val u64 = 0
+	for i := usize(0); i < n; i++ {
+		c := buf[i]
+		if c >= '0' && c <= '9' {
+			val = val*10 + u64(c-'0')
+		}
+	}
+	return val
+}
+
+func saveWebHighScore(score u64) with Div {
+	key := strBytes("finc_tetris_high")
+	var buf [32]byte
+	n := uintToAscii(score, buf[:])
+	unsafe {
+		webStorageSet(slicePtr(key), len(key), ptrAddr(&buf[0]), n)
+	}
+}
+
+func restartWebGame() with Div {
+	if webState.HighScore > webSavedHigh {
+		webSavedHigh = webState.HighScore
+		saveWebHighScore(webSavedHigh)
+	}
+	webState.Restart(1)
+}
+
+func pollWebInput() with Div {
+	var kind u32 = 0
+	var key u32 = 0
+	var rep u32 = 0
+	for step := u32(0); step < 64; step++ {
+		var hasEv i32 = 0
+		unsafe {
+			hasEv = webPollEvent(&kind, &key, &rep)
+		}
+		if hasEv == 0 {
+			break
+		}
+		isRep := rep != 0
+		if kind == 3 {
+			// Keyboard KeyDown (KEY_MAP codes in web_bundle.fc)
+			// 1=Esc, 2=Enter, 3=Space, 4=Left, 5=Right, 6=Up, 7=Down,
+			// 8=A, 9=C, 10=D, 11=P, 12=Q, 13=R, 14=S, 15=W, 16=X, 17=Z
+			if key == 4 || key == 8 {
+				if !isRep {
+					webInput.heldLeft = true
+					webInput.horizDir = -1
+					webInput.dasTimer = 0
+					webInput.dasActive = false
+					_ = webState.Move(-1)
+				}
+			} else if key == 5 || key == 10 {
+				if !isRep {
+					webInput.heldRight = true
+					webInput.horizDir = 1
+					webInput.dasTimer = 0
+					webInput.dasActive = false
+					_ = webState.Move(1)
+				}
+			} else if key == 7 || key == 14 {
+				if !isRep {
+					webInput.heldDown = true
+					webInput.softTimer = 0
+					_ = webState.SoftDrop()
+				}
+			} else if key == 6 || key == 15 || key == 16 {
+				if !isRep {
+					_ = webState.Rotate(1)
+				}
+			} else if key == 17 {
+				if !isRep {
+					_ = webState.Rotate(-1)
+				}
+			} else if key == 3 {
+				if !isRep {
+					webState.HardDrop()
+				}
+			} else if key == 9 {
+				if !isRep {
+					_ = webState.Hold()
+				}
+			} else if key == 11 {
+				if !isRep && !webState.GameOver {
+					webState.Paused = !webState.Paused
+				}
+			} else if key == 13 || (key == 2 && webState.GameOver) {
+				if !isRep {
+					restartWebGame()
+				}
+			}
+		} else if kind == 4 {
+			// Keyboard KeyUp
+			if key == 4 || key == 8 {
+				webInput.heldLeft = false
+			} else if key == 5 || key == 10 {
+				webInput.heldRight = false
+			} else if key == 7 || key == 14 {
+				webInput.heldDown = false
+			}
+		} else if kind == 5 {
+			// Gamepad ButtonDown (100=A,101=B,102=X,103=Y,104=LB,105=RB,106=Back,107=Start,108=Up,109=Down,110=Left,111=Right)
+			if key == 110 {
+				webInput.heldLeft = true
+				webInput.horizDir = -1
+				webInput.dasTimer = 0
+				webInput.dasActive = false
+				_ = webState.Move(-1)
+			} else if key == 111 {
+				webInput.heldRight = true
+				webInput.horizDir = 1
+				webInput.dasTimer = 0
+				webInput.dasActive = false
+				_ = webState.Move(1)
+			} else if key == 109 {
+				webInput.heldDown = true
+				webInput.softTimer = 0
+				_ = webState.SoftDrop()
+			} else if key == 108 || key == 103 {
+				webState.HardDrop()
+			} else if key == 100 {
+				_ = webState.Rotate(1)
+			} else if key == 101 {
+				_ = webState.Rotate(-1)
+			} else if key == 102 || key == 104 || key == 105 {
+				_ = webState.Hold()
+			} else if key == 107 {
+				if webState.GameOver {
+					restartWebGame()
+				} else {
+					webState.Paused = !webState.Paused
+				}
+			} else if key == 106 {
+				restartWebGame()
+			}
+		} else if kind == 6 {
+			// Gamepad ButtonUp
+			if key == 110 {
+				webInput.heldLeft = false
+			} else if key == 111 {
+				webInput.heldRight = false
+			} else if key == 109 {
+				webInput.heldDown = false
+			}
+		}
+	}
+}
+
+driver func WebInit() {
+	title := strBytes("FinCore WebGPU Tetris")
+	unsafe {
+		_ = webInit(820, 760, slicePtr(title), len(title))
+		seed := webNowNs() ^ u64(0x9e3779b97f4a7c15)
+		webSavedHigh = loadWebHighScore()
+		webState = game.New(seed, 1, webSavedHigh)
+		webViewW = f32(webPixelW())
+		webViewH = f32(webPixelH())
+	}
+}
+
+driver func WebFrame(dtNs u64) {
+	pollWebInput()
+	dt := dtNs
+	if dt > 100*Millisecond {
+		dt = 100 * Millisecond
+	}
+	webInput.tickDAS(dt, &webState)
+	webState.Tick(dt)
+	if webState.HighScore > webSavedHigh {
+		webSavedHigh = webState.HighScore
+		saveWebHighScore(webSavedHigh)
+	}
+	unsafe {
+		webViewW = f32(webPixelW())
+		webViewH = f32(webPixelH())
+		rctx := renderCtx{w: webViewW, h: webViewH}
+		webBeginFrame(0.045, 0.052, 0.085)
+		renderGame(&rctx, webViewW, webViewH, &webState, true)
+		webEndFrame()
+	}
+}
+
+func main(io Stdio) error with Div {
+	WebInit()
+	_ = io.WriteStdout(strBytes("finc-tetris[web]: WebGPU + WASM initialized\n"))
+	return nil
+}
