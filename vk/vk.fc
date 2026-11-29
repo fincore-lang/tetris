@@ -1,10 +1,12 @@
 // Package vk implements a zero-GC, vertex-buffer-less Vulkan 2D quad renderer
-// built on top of the external `github.com/rosenk/finc-vulkan` package.
-// Window surface creation is delegated to surface_linux.fc (SDL3) or
-// surface_windows.fc (native Win32 VK_KHR_win32_surface, zero SDL3).
+// built on top of `github.com/rosenk/finc-vulkan` and `github.com/rosenk/finc-window`
+// (zero SDL3: Wayland + X11/XCB on Linux, Win32 on Windows).
 package vk
 
-import "github.com/rosenk/finc-vulkan"
+import (
+	"github.com/rosenk/finc-vulkan"
+	"github.com/rosenk/finc-window"
+)
 
 const (
 	MaxSwapImages usize = 8
@@ -251,7 +253,7 @@ func (r *Renderer) destroySwapchain() with Div {
 // Init creates a full Vulkan instance, surface, logical device, swapchain, and
 // graphics pipeline using the provided SPIR-V vertex & fragment shader bytes.
 func (r *Renderer) Init(
-	winHandle u64,
+	win *window.Window,
 	winW u32,
 	winH u32,
 	vertSpv const []byte,
@@ -259,7 +261,7 @@ func (r *Renderer) Init(
 ) error with Div {
 	unsafe {
 		var extCount u32 = 0
-		extPtr := platformVulkanExtensions(&extCount)
+		extPtr := win.VulkanExtensions(&extCount)
 		if extPtr == 0 || extCount == 0 {
 			return ErrIO
 		}
@@ -282,7 +284,7 @@ func (r *Renderer) Init(
 			return ErrIO
 		}
 
-		if !platformCreateSurface(winHandle, r.instance, &r.surface) {
+		if !win.CreateVulkanSurface(r.instance, &r.surface) {
 			return ErrIO
 		}
 
@@ -650,7 +652,7 @@ func (r *Renderer) Destroy() with Div {
 			vulkan.DestroyDevice(r.device, 0)
 		}
 		if r.surface != 0 && r.instance != 0 {
-			platformDestroySurface(r.instance, r.surface)
+			window.DestroyVulkanSurface(r.instance, r.surface)
 		}
 		if r.instance != 0 {
 			vulkan.DestroyInstance(r.instance, 0)

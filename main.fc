@@ -1,5 +1,7 @@
-// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 (zero GC, zero glslc).
-// Linux: SDL3 + Vulkan. Windows: Native Win32 (user32.dll) + Vulkan (vulkan-1.dll), ZERO SDL3.dll!
+// FinCore Vulkan Tetris — 100% FinCore + Vulkan 1.3 (zero GC, zero SDL3, zero glslc).
+// Window, Vulkan surface, keyboard, and gamepad input are powered by
+// `github.com/rosenk/finc-window` (Wayland + X11/XCB + /dev/input/js0 on Linux;
+// Win32 + XInput on Windows).
 // Vertex & fragment shaders are written in pure total FinCore (`shaders.fc`) and compiled
 // directly to SPIR-V 1.3 bytecode into `.rodata` via `spirvBytes(...)`.
 package main
@@ -7,6 +9,7 @@ package main
 import (
 	"github.com/rosenk/finc-tetris/game"
 	"github.com/rosenk/finc-tetris/vk"
+	"github.com/rosenk/finc-window"
 	"std/flag"
 	"std/json"
 	"std/strings"
@@ -265,6 +268,210 @@ func runSelfTest(io Stdio) error with Div {
 	return nil
 }
 
+// ---------------------------------------------------------------------------
+// Input State & DAS (Delayed Auto Shift) for Keyboard + Gamepad
+
+const (
+	dasDelayNs  u64 = 155 * Millisecond
+	dasRepeatNs u64 = 45 * Millisecond
+	softRepNs   u64 = 45 * Millisecond
+)
+
+type inputState struct {
+	heldLeft  bool
+	heldRight bool
+	heldDown  bool
+	horizDir  i32
+	dasTimer  u64
+	dasActive bool
+	softTimer u64
+}
+
+func (in *inputState) tickDAS(dtNs u64, st *game.State) {
+	if st.Paused || st.GameOver {
+		return
+	}
+	dir := i32(0)
+	if in.heldLeft && !in.heldRight {
+		dir = -1
+	} else if in.heldRight && !in.heldLeft {
+		dir = 1
+	}
+	if dir == 0 {
+		in.horizDir = 0
+		in.dasTimer = 0
+		in.dasActive = false
+	} else {
+		if dir != in.horizDir {
+			in.horizDir = dir
+			in.dasTimer = 0
+			in.dasActive = false
+		}
+		in.dasTimer += dtNs
+		if !in.dasActive {
+			if in.dasTimer >= dasDelayNs {
+				in.dasActive = true
+				in.dasTimer -= dasDelayNs
+				_ = st.Move(dir)
+			}
+		} else {
+			for step := u32(0); step < 4; step++ {
+				if in.dasTimer < dasRepeatNs {
+					break
+				}
+				in.dasTimer -= dasRepeatNs
+				_ = st.Move(dir)
+			}
+		}
+	}
+
+	if in.heldDown {
+		in.softTimer += dtNs
+		for step := u32(0); step < 4; step++ {
+			if in.softTimer < softRepNs {
+				break
+			}
+			in.softTimer -= softRepNs
+			_ = st.SoftDrop()
+		}
+	} else {
+		in.softTimer = 0
+	}
+}
+
+func restartGame(st *game.State, fs FS, savedHigh *u64, startLvl u32) with Div {
+	if st.HighScore > *savedHigh {
+		*savedHigh = st.HighScore
+		saveHighScore(fs, *savedHigh)
+	}
+	st.Restart(startLvl)
+}
+
+func pollWindowEvents(
+	win *window.Window,
+	in *inputState,
+	st *game.State,
+	fs FS,
+	savedHigh *u64,
+	startLvl u32,
+	needResize *bool,
+) bool with Div {
+	running := true
+	var ev window.Event
+	for win.PollEvent(&ev) {
+		if ev.Kind == window.EventQuit {
+			running = false
+		} else if ev.Kind == window.EventResize {
+			*needResize = true
+		} else if ev.Kind == window.EventKeyDown {
+			k := ev.Key
+			if k == window.KeyEscape || k == window.KeyQ {
+				running = false
+			} else if k == window.KeyLeft || k == window.KeyA {
+				if !ev.Repeat {
+					in.heldLeft = true
+					in.horizDir = -1
+					in.dasTimer = 0
+					in.dasActive = false
+					_ = st.Move(-1)
+				}
+			} else if k == window.KeyRight || k == window.KeyD {
+				if !ev.Repeat {
+					in.heldRight = true
+					in.horizDir = 1
+					in.dasTimer = 0
+					in.dasActive = false
+					_ = st.Move(1)
+				}
+			} else if k == window.KeyDown || k == window.KeyS {
+				if !ev.Repeat {
+					in.heldDown = true
+					in.softTimer = 0
+					_ = st.SoftDrop()
+				}
+			} else if k == window.KeyUp || k == window.KeyW || k == window.KeyX {
+				if !ev.Repeat {
+					_ = st.Rotate(1)
+				}
+			} else if k == window.KeyZ {
+				if !ev.Repeat {
+					_ = st.Rotate(-1)
+				}
+			} else if k == window.KeySpace {
+				if !ev.Repeat {
+					st.HardDrop()
+				}
+			} else if k == window.KeyC {
+				if !ev.Repeat {
+					_ = st.Hold()
+				}
+			} else if k == window.KeyP {
+				if !ev.Repeat && !st.GameOver {
+					st.Paused = !st.Paused
+				}
+			} else if k == window.KeyR || (k == window.KeyEnter && st.GameOver) {
+				if !ev.Repeat {
+					restartGame(st, fs, savedHigh, startLvl)
+				}
+			}
+		} else if ev.Kind == window.EventKeyUp {
+			k := ev.Key
+			if k == window.KeyLeft || k == window.KeyA {
+				in.heldLeft = false
+			} else if k == window.KeyRight || k == window.KeyD {
+				in.heldRight = false
+			} else if k == window.KeyDown || k == window.KeyS {
+				in.heldDown = false
+			}
+		} else if ev.Kind == window.EventButtonDown {
+			b := ev.Key
+			if b == window.PadLeft {
+				in.heldLeft = true
+				in.horizDir = -1
+				in.dasTimer = 0
+				in.dasActive = false
+				_ = st.Move(-1)
+			} else if b == window.PadRight {
+				in.heldRight = true
+				in.horizDir = 1
+				in.dasTimer = 0
+				in.dasActive = false
+				_ = st.Move(1)
+			} else if b == window.PadDown {
+				in.heldDown = true
+				in.softTimer = 0
+				_ = st.SoftDrop()
+			} else if b == window.PadUp || b == window.PadY {
+				st.HardDrop()
+			} else if b == window.PadA {
+				_ = st.Rotate(1)
+			} else if b == window.PadB {
+				_ = st.Rotate(-1)
+			} else if b == window.PadX || b == window.PadLB || b == window.PadRB {
+				_ = st.Hold()
+			} else if b == window.PadStart {
+				if st.GameOver {
+					restartGame(st, fs, savedHigh, startLvl)
+				} else {
+					st.Paused = !st.Paused
+				}
+			} else if b == window.PadBack {
+				restartGame(st, fs, savedHigh, startLvl)
+			}
+		} else if ev.Kind == window.EventButtonUp {
+			b := ev.Key
+			if b == window.PadLeft {
+				in.heldLeft = false
+			} else if b == window.PadRight {
+				in.heldRight = false
+			} else if b == window.PadDown {
+				in.heldDown = false
+			}
+		}
+	}
+	return running
+}
+
 func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	cli := flag.New("finc-tetris")
 	fLevel := cli.Uint("level", 'l', 1, "starting level (1-15)")
@@ -286,8 +493,8 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	showGhost := !cli.GetBool(fNoGhost)
 	savedHigh := loadHighScore(fs)
 
-	var win PlatformWin
-	if !win.Open(820, 760) {
+	var win window.Window
+	if !win.Open("FinCore Vulkan Tetris", 820, 760) {
 		_ = io.WriteStderr(strView("finc-tetris: failed to open window\n"))
 		return ErrIO
 	}
@@ -296,18 +503,19 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	var ren vk.Renderer
 	vertSpv := spirvBytes(QuadVert)
 	fragSpv := spirvBytes(QuadFrag)
-	if err := ren.Init(win.NativeHandle(), pw, ph, vertSpv, fragSpv); err != nil {
+	if err := ren.Init(&win, pw, ph, vertSpv, fragSpv); err != nil {
 		_ = io.WriteStderr(strView("finc-tetris: Vulkan init failed\n"))
 		return err
 	}
 
 	st := game.New(clock.UnixNs()^clock.Now(), startLvl, savedHigh)
+	var in inputState
 	lastNs := clock.Now()
 	needResize := false
 	running := true
 
 	for running {
-		running = win.PollEvents(&st, fs, &savedHigh, startLvl, &needResize)
+		running = pollWindowEvents(&win, &in, &st, fs, &savedHigh, startLvl, &needResize)
 		if !running {
 			break
 		}
@@ -318,6 +526,7 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 		if dtNs > 100*Millisecond {
 			dtNs = 100 * Millisecond
 		}
+		in.tickDAS(dtNs, &st)
 		st.Tick(dtNs)
 
 		if needResize {
