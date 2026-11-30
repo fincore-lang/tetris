@@ -1,6 +1,6 @@
 // Compact 5x7 bitmap font for GPU HUD rendering (0-9, A-Z, punctuation).
 // Each glyph is encoded as 7 rows of 5 bits (bit 4 = leftmost pixel, bit 0 = rightmost).
-package game
+package game pure
 
 func GlyphRows(ch byte) [7]u8 {
 	if ch == '0' {

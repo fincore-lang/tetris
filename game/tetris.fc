@@ -3,7 +3,7 @@
 // - 7 official tetrominoes with SRS rotation + wall kicks
 // - 7-Bag randomizer (std/rand), Next-3 queue, Hold piece, Ghost piece
 // - Guideline scoring, Back-to-Back Tetris bonus, Combo counter, Level 1..15
-package game
+package game pure
 
 import "std/rand"
 

@@ -9,7 +9,6 @@ import (
 	"std/flag"
 	"std/hot"
 	"std/json"
-	"std/strings"
 )
 
 type renderCtx struct {
@@ -35,7 +34,7 @@ func getFragSpv() const []byte {
 
 const highScoreFile = ".finc_tetris_score.json"
 
-func loadHighScore(fs FS) u64 with Div {
+func loadHighScore(fs FS) u64 {
 	var buf [256]byte
 	n, err := fs.ReadFileInto(highScoreFile, buf[:])
 	if err != nil {
@@ -48,7 +47,7 @@ func loadHighScore(fs FS) u64 with Div {
 	return hs
 }
 
-func saveHighScore(fs FS, score u64) with Div {
+func saveHighScore(fs FS, score u64) {
 	var jb json.Builder[128]
 	jb.BeginObject()
 	jb.FieldUint("high_score", score)
@@ -56,7 +55,7 @@ func saveHighScore(fs FS, score u64) with Div {
 	_ = fs.WriteFile(highScoreFile, jb.Bytes())
 }
 
-func restartGame(st *game.State, fs FS, savedHigh *u64, startLvl u32) with Div {
+func restartGame(st *game.State, fs FS, savedHigh *u64, startLvl u32) {
 	if st.HighScore > *savedHigh {
 		*savedHigh = st.HighScore
 		saveHighScore(fs, *savedHigh)
@@ -192,7 +191,7 @@ func pollWindowEvents(
 // ---------------------------------------------------------------------------
 // Headless Self-Test (`--test` verifies SRS mechanics + embedded SPIR-V shaders)
 
-func runSelfTest(io Stdio) error with Div {
+func runSelfTest(io Stdio) error {
 	vertShaderSPV := getVertSpv()
 	fragShaderSPV := getFragSpv()
 	spvOk := len(vertShaderSPV) >= 20 && len(fragShaderSPV) >= 20 &&
@@ -335,6 +334,5 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	if st.HighScore > savedHigh {
 		saveHighScore(fs, st.HighScore)
 	}
-	_ = strings.EqualStr(strView("ok"), "ok")
 	return nil
 }

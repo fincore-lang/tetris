@@ -196,7 +196,7 @@ func pollWebInput() with Div {
 	}
 }
 
-driver func WebInit() {
+func WebInit() with Div {
 	title := strBytes("FinCore WebGPU Tetris")
 	unsafe {
 		_ = webInit(820, 760, slicePtr(title), len(title))
@@ -208,7 +208,7 @@ driver func WebInit() {
 	}
 }
 
-driver func WebFrame(dtNs u64) {
+func WebFrame(dtNs u64) with Div {
 	pollWebInput()
 	dt := dtNs
 	if dt > 100*Millisecond {

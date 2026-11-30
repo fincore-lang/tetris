@@ -1,7 +1,7 @@
 // Package vk implements a zero-GC, vertex-buffer-less Vulkan 2D quad renderer
 // built on top of `github.com/rosenk/finc-vulkan` and `github.com/rosenk/finc-window`
 // (zero SDL3: Wayland + X11/XCB on Linux, Win32 on Windows).
-package vk
+package vk with Div
 
 import (
 	"github.com/rosenk/finc-vulkan"
@@ -81,33 +81,33 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 		var fmts [MaxSurfFmts]vulkan.SurfaceFormatKHR
 		_ = vulkan.GetPhysicalDeviceSurfaceFormatsKHR(r.physDevice, r.surface, &fmtCount, &fmts[0])
 
-		r.swapFormat = fmts[0].format
-		r.swapColorSpace = fmts[0].colorSpace
+		r.swapFormat = fmts[0].Format
+		r.swapColorSpace = fmts[0].ColorSpace
 		for i := u32(0); i < fmtCount; i++ {
-			if fmts[i].format == vulkan.VK_FORMAT_B8G8R8A8_SRGB && fmts[i].colorSpace == vulkan.VK_COLOR_SPACE_SRGB_NONLIN {
-				r.swapFormat = fmts[i].format
-				r.swapColorSpace = fmts[i].colorSpace
+			if fmts[i].Format == vulkan.VK_FORMAT_B8G8R8A8_SRGB && fmts[i].ColorSpace == vulkan.VK_COLOR_SPACE_SRGB_NONLIN {
+				r.swapFormat = fmts[i].Format
+				r.swapColorSpace = fmts[i].ColorSpace
 				break
 			}
 		}
 
 		w := wantW
 		h := wantH
-		if caps.currentExtentW != 0xffffffff && caps.currentExtentW > 0 {
-			w = caps.currentExtentW
-			h = caps.currentExtentH
+		if caps.CurrentExtentW != 0xffffffff && caps.CurrentExtentW > 0 {
+			w = caps.CurrentExtentW
+			h = caps.CurrentExtentH
 		}
-		if w < caps.minImageExtentW {
-			w = caps.minImageExtentW
+		if w < caps.MinImageExtentW {
+			w = caps.MinImageExtentW
 		}
-		if w > caps.maxImageExtentW {
-			w = caps.maxImageExtentW
+		if w > caps.MaxImageExtentW {
+			w = caps.MaxImageExtentW
 		}
-		if h < caps.minImageExtentH {
-			h = caps.minImageExtentH
+		if h < caps.MinImageExtentH {
+			h = caps.MinImageExtentH
 		}
-		if h > caps.maxImageExtentH {
-			h = caps.maxImageExtentH
+		if h > caps.MaxImageExtentH {
+			h = caps.MaxImageExtentH
 		}
 		if w == 0 || h == 0 {
 			return ErrIO
@@ -115,29 +115,29 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 		r.extentW = w
 		r.extentH = h
 
-		imgCnt := caps.minImageCount + 1
-		if caps.maxImageCount > 0 && imgCnt > caps.maxImageCount {
-			imgCnt = caps.maxImageCount
+		imgCnt := caps.MinImageCount + 1
+		if caps.MaxImageCount > 0 && imgCnt > caps.MaxImageCount {
+			imgCnt = caps.MaxImageCount
 		}
 		if usize(imgCnt) > MaxSwapImages {
 			imgCnt = u32(MaxSwapImages)
 		}
 
 		scInfo := vulkan.SwapchainCreateInfoKHR{
-			sType:            vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_CI,
-			surface:          r.surface,
-			minImageCount:    imgCnt,
-			imageFormat:      r.swapFormat,
-			imageColorSpace:  r.swapColorSpace,
-			imageExtentW:     w,
-			imageExtentH:     h,
-			imageArrayLayers: 1,
-			imageUsage:       vulkan.VK_IMAGE_USAGE_COLOR_ATT_BIT,
-			imageSharingMode: vulkan.VK_SHARING_MODE_EXCLUSIVE,
-			preTransform:     caps.currentTransform,
-			compositeAlpha:   vulkan.VK_COMPOSITE_ALPHA_OPAQUE,
-			presentMode:      vulkan.VK_PRESENT_MODE_FIFO_KHR,
-			clipped:          1,
+			SType:            vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_CI,
+			Surface:          r.surface,
+			MinImageCount:    imgCnt,
+			ImageFormat:      r.swapFormat,
+			ImageColorSpace:  r.swapColorSpace,
+			ImageExtentW:     w,
+			ImageExtentH:     h,
+			ImageArrayLayers: 1,
+			ImageUsage:       vulkan.VK_IMAGE_USAGE_COLOR_ATT_BIT,
+			ImageSharingMode: vulkan.VK_SHARING_MODE_EXCLUSIVE,
+			PreTransform:     caps.CurrentTransform,
+			CompositeAlpha:   vulkan.VK_COMPOSITE_ALPHA_OPAQUE,
+			PresentMode:      vulkan.VK_PRESENT_MODE_FIFO_KHR,
+			Clipped:          1,
 		}
 		if vulkan.CreateSwapchainKHR(r.device, &scInfo, 0, &r.swapchain) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -153,15 +153,15 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 
 		for i := u32(0); i < r.imageCount; i++ {
 			ivInfo := vulkan.ImageViewCreateInfo{
-				sType:      vulkan.VK_STRUCTURE_TYPE_IMG_VIEW_CI,
-				image:      r.images[i],
-				viewType:   vulkan.VK_IMAGE_VIEW_TYPE_2D,
-				format:     r.swapFormat,
-				aspectMask: vulkan.VK_IMAGE_ASPECT_COLOR_BIT,
-				baseMip:    0,
-				levelCount: 1,
-				baseLayer:  0,
-				layerCount: 1,
+				SType:      vulkan.VK_STRUCTURE_TYPE_IMG_VIEW_CI,
+				Image:      r.images[i],
+				ViewType:   vulkan.VK_IMAGE_VIEW_TYPE_2D,
+				Format:     r.swapFormat,
+				AspectMask: vulkan.VK_IMAGE_ASPECT_COLOR_BIT,
+				BaseMip:    0,
+				LevelCount: 1,
+				BaseLayer:  0,
+				LayerCount: 1,
 			}
 			if vulkan.CreateImageView(r.device, &ivInfo, 0, &r.views[i]) != vulkan.VK_SUCCESS {
 				return ErrIO
@@ -171,40 +171,40 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 		// RenderPass (create once)
 		if r.renderPass == 0 {
 			att := vulkan.AttachmentDescription{
-				format:         r.swapFormat,
-				samples:        vulkan.VK_SAMPLE_COUNT_1_BIT,
-				loadOp:         vulkan.VK_ATTACHMENT_LOAD_OP_CLEAR,
-				storeOp:        vulkan.VK_ATTACHMENT_STORE_OP_STORE,
-				stencilLoadOp:  vulkan.VK_ATTACHMENT_LOAD_OP_DONT,
-				stencilStoreOp: vulkan.VK_ATTACHMENT_STORE_OP_DONT,
-				initialLayout:  vulkan.VK_IMAGE_LAYOUT_UNDEFINED,
-				finalLayout:    vulkan.VK_IMAGE_LAYOUT_PRESENT_SRC,
+				Format:         r.swapFormat,
+				Samples:        vulkan.VK_SAMPLE_COUNT_1_BIT,
+				LoadOp:         vulkan.VK_ATTACHMENT_LOAD_OP_CLEAR,
+				StoreOp:        vulkan.VK_ATTACHMENT_STORE_OP_STORE,
+				StencilLoadOp:  vulkan.VK_ATTACHMENT_LOAD_OP_DONT,
+				StencilStoreOp: vulkan.VK_ATTACHMENT_STORE_OP_DONT,
+				InitialLayout:  vulkan.VK_IMAGE_LAYOUT_UNDEFINED,
+				FinalLayout:    vulkan.VK_IMAGE_LAYOUT_PRESENT_SRC,
 			}
 			ref := vulkan.AttachmentReference{
-				attachment: 0,
-				layout:     vulkan.VK_IMAGE_LAYOUT_COLOR_ATT,
+				Attachment: 0,
+				Layout:     vulkan.VK_IMAGE_LAYOUT_COLOR_ATT,
 			}
 			sub := vulkan.SubpassDescription{
-				pipelineBindPoint:    vulkan.VK_PIPELINE_BIND_GRAPHICS,
-				colorAttachmentCount: 1,
-				pColorAttachments:    ptrAddr(&ref),
+				PipelineBindPoint:    vulkan.VK_PIPELINE_BIND_GRAPHICS,
+				ColorAttachmentCount: 1,
+				PColorAttachments:    ptrAddr(&ref),
 			}
 			dep := vulkan.SubpassDependency{
-				srcSubpass:    vulkan.VK_SUBPASS_EXTERNAL,
-				dstSubpass:    0,
-				srcStageMask:  vulkan.VK_STAGE_COLOR_ATT_OUT_BIT,
-				dstStageMask:  vulkan.VK_STAGE_COLOR_ATT_OUT_BIT,
-				srcAccessMask: 0,
-				dstAccessMask: vulkan.VK_ACCESS_COLOR_ATT_WRITE,
+				SrcSubpass:    vulkan.VK_SUBPASS_EXTERNAL,
+				DstSubpass:    0,
+				SrcStageMask:  vulkan.VK_STAGE_COLOR_ATT_OUT_BIT,
+				DstStageMask:  vulkan.VK_STAGE_COLOR_ATT_OUT_BIT,
+				SrcAccessMask: 0,
+				DstAccessMask: vulkan.VK_ACCESS_COLOR_ATT_WRITE,
 			}
 			rpInfo := vulkan.RenderPassCreateInfo{
-				sType:           vulkan.VK_STRUCTURE_TYPE_RP_CI,
-				attachmentCount: 1,
-				pAttachments:    ptrAddr(&att),
-				subpassCount:    1,
-				pSubpasses:      ptrAddr(&sub),
-				dependencyCount: 1,
-				pDependencies:   ptrAddr(&dep),
+				SType:           vulkan.VK_STRUCTURE_TYPE_RP_CI,
+				AttachmentCount: 1,
+				PAttachments:    ptrAddr(&att),
+				SubpassCount:    1,
+				PSubpasses:      ptrAddr(&sub),
+				DependencyCount: 1,
+				PDependencies:   ptrAddr(&dep),
 			}
 			if vulkan.CreateRenderPass(r.device, &rpInfo, 0, &r.renderPass) != vulkan.VK_SUCCESS {
 				return ErrIO
@@ -214,13 +214,13 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 		for i := u32(0); i < r.imageCount; i++ {
 			attView := r.views[i]
 			fbInfo := vulkan.FramebufferCreateInfo{
-				sType:           vulkan.VK_STRUCTURE_TYPE_FB_CI,
-				renderPass:      r.renderPass,
-				attachmentCount: 1,
-				pAttachments:    ptrAddr(&attView),
-				width:           r.extentW,
-				height:          r.extentH,
-				layers:          1,
+				SType:           vulkan.VK_STRUCTURE_TYPE_FB_CI,
+				RenderPass:      r.renderPass,
+				AttachmentCount: 1,
+				PAttachments:    ptrAddr(&attView),
+				Width:           r.extentW,
+				Height:          r.extentH,
+				Layers:          1,
 			}
 			if vulkan.CreateFramebuffer(r.device, &fbInfo, 0, &r.framebuffers[i]) != vulkan.VK_SUCCESS {
 				return ErrIO
@@ -255,14 +255,14 @@ func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, out
 		var vertMod u64 = 0
 		var fragMod u64 = 0
 		vci := vulkan.ShaderModuleCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
-			codeSize: len(vertSpv),
-			pCode:    slicePtr(vertSpv),
+			SType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
+			CodeSize: len(vertSpv),
+			PCode:    slicePtr(vertSpv),
 		}
 		fci := vulkan.ShaderModuleCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
-			codeSize: len(fragSpv),
-			pCode:    slicePtr(fragSpv),
+			SType:    vulkan.VK_STRUCTURE_TYPE_SHADER_CI,
+			CodeSize: len(fragSpv),
+			PCode:    slicePtr(fragSpv),
 		}
 		if vulkan.CreateShaderModule(r.device, &vci, 0, &vertMod) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -274,68 +274,68 @@ func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, out
 
 		stages := [2]vulkan.PipelineShaderStageCreateInfo{
 			vulkan.PipelineShaderStageCreateInfo{
-				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
-				stage:  vulkan.VK_SHADER_STAGE_VERTEX_BIT,
-				module: vertMod,
-				pName:  cstr("main"),
+				SType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
+				Stage:  vulkan.VK_SHADER_STAGE_VERTEX_BIT,
+				Module: vertMod,
+				PName:  cstr("main"),
 			},
 			vulkan.PipelineShaderStageCreateInfo{
-				sType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
-				stage:  vulkan.VK_SHADER_STAGE_FRAGMENT_BIT,
-				module: fragMod,
-				pName:  cstr("main"),
+				SType:  vulkan.VK_STRUCTURE_TYPE_STAGE_CI,
+				Stage:  vulkan.VK_SHADER_STAGE_FRAGMENT_BIT,
+				Module: fragMod,
+				PName:  cstr("main"),
 			},
 		}
-		vtxIn := vulkan.PipelineVertexInputStateCreateInfo{sType: vulkan.VK_STRUCTURE_TYPE_VTX_IN_CI}
+		vtxIn := vulkan.PipelineVertexInputStateCreateInfo{SType: vulkan.VK_STRUCTURE_TYPE_VTX_IN_CI}
 		ia := vulkan.PipelineInputAssemblyStateCreateInfo{
-			sType:    vulkan.VK_STRUCTURE_TYPE_IA_CI,
-			topology: vulkan.VK_PRIMITIVE_TRIANGLE_LIST,
+			SType:    vulkan.VK_STRUCTURE_TYPE_IA_CI,
+			Topology: vulkan.VK_PRIMITIVE_TRIANGLE_LIST,
 		}
 		vpState := vulkan.PipelineViewportStateCreateInfo{
-			sType:         vulkan.VK_STRUCTURE_TYPE_VP_CI,
-			viewportCount: 1,
-			scissorCount:  1,
+			SType:         vulkan.VK_STRUCTURE_TYPE_VP_CI,
+			ViewportCount: 1,
+			ScissorCount:  1,
 		}
 		rast := vulkan.PipelineRasterizationStateCreateInfo{
-			sType:       vulkan.VK_STRUCTURE_TYPE_RAST_CI,
-			polygonMode: vulkan.VK_POLYGON_MODE_FILL,
-			cullMode:    vulkan.VK_CULL_MODE_NONE,
-			frontFace:   vulkan.VK_FRONT_FACE_CLOCKWISE,
-			lineWidth:   1.0,
+			SType:       vulkan.VK_STRUCTURE_TYPE_RAST_CI,
+			PolygonMode: vulkan.VK_POLYGON_MODE_FILL,
+			CullMode:    vulkan.VK_CULL_MODE_NONE,
+			FrontFace:   vulkan.VK_FRONT_FACE_CLOCKWISE,
+			LineWidth:   1.0,
 		}
 		ms := vulkan.PipelineMultisampleStateCreateInfo{
-			sType:                vulkan.VK_STRUCTURE_TYPE_MS_CI,
-			rasterizationSamples: vulkan.VK_SAMPLE_COUNT_1_BIT,
+			SType:                vulkan.VK_STRUCTURE_TYPE_MS_CI,
+			RasterizationSamples: vulkan.VK_SAMPLE_COUNT_1_BIT,
 		}
 		cbAtt := vulkan.PipelineColorBlendAttachmentState{
-			colorWriteMask: vulkan.VK_COLOR_COMPONENT_RGBA,
+			ColorWriteMask: vulkan.VK_COLOR_COMPONENT_RGBA,
 		}
 		cb := vulkan.PipelineColorBlendStateCreateInfo{
-			sType:           vulkan.VK_STRUCTURE_TYPE_BLEND_CI,
-			attachmentCount: 1,
-			pAttachments:    ptrAddr(&cbAtt),
+			SType:           vulkan.VK_STRUCTURE_TYPE_BLEND_CI,
+			AttachmentCount: 1,
+			PAttachments:    ptrAddr(&cbAtt),
 		}
 		dynStates := [2]u32{vulkan.VK_DYNAMIC_STATE_VIEWPORT, vulkan.VK_DYNAMIC_STATE_SCISSOR}
 		dyn := vulkan.PipelineDynamicStateCreateInfo{
-			sType:             vulkan.VK_STRUCTURE_TYPE_DYN_CI,
-			dynamicStateCount: 2,
-			pDynamicStates:    ptrAddr(&dynStates[0]),
+			SType:             vulkan.VK_STRUCTURE_TYPE_DYN_CI,
+			DynamicStateCount: 2,
+			PDynamicStates:    ptrAddr(&dynStates[0]),
 		}
 		pipeInfo := vulkan.GraphicsPipelineCreateInfo{
-			sType:               vulkan.VK_STRUCTURE_TYPE_GFX_PIPE_CI,
-			stageCount:          2,
-			pStages:             ptrAddr(&stages[0]),
-			pVertexInputState:   ptrAddr(&vtxIn),
-			pInputAssemblyState: ptrAddr(&ia),
-			pViewportState:      ptrAddr(&vpState),
-			pRasterizationState: ptrAddr(&rast),
-			pMultisampleState:   ptrAddr(&ms),
-			pColorBlendState:    ptrAddr(&cb),
-			pDynamicState:       ptrAddr(&dyn),
-			layout:              r.pipeLayout,
-			renderPass:          r.renderPass,
-			subpass:             0,
-			basePipelineIndex:   -1,
+			SType:               vulkan.VK_STRUCTURE_TYPE_GFX_PIPE_CI,
+			StageCount:          2,
+			PStages:             ptrAddr(&stages[0]),
+			PVertexInputState:   ptrAddr(&vtxIn),
+			PInputAssemblyState: ptrAddr(&ia),
+			PViewportState:      ptrAddr(&vpState),
+			PRasterizationState: ptrAddr(&rast),
+			PMultisampleState:   ptrAddr(&ms),
+			PColorBlendState:    ptrAddr(&cb),
+			PDynamicState:       ptrAddr(&dyn),
+			Layout:              r.pipeLayout,
+			RenderPass:          r.renderPass,
+			Subpass:             0,
+			BasePipelineIndex:   -1,
 		}
 		pipeRes := vulkan.CreateGraphicsPipelines(r.device, 0, 1, &pipeInfo, 0, outPipe)
 		vulkan.DestroyShaderModule(r.device, vertMod, 0)
@@ -386,18 +386,18 @@ func (r *Renderer) Init(
 		}
 
 		appInfo := vulkan.ApplicationInfo{
-			sType:              vulkan.VK_STRUCTURE_TYPE_APP_INFO,
-			pApplicationName:   cstr("FinCore Vulkan Tetris"),
-			applicationVersion: 1,
-			pEngineName:        cstr("FinCore"),
-			engineVersion:      7,
-			apiVersion:         vulkan.VK_API_VERSION_1_0,
+			SType:              vulkan.VK_STRUCTURE_TYPE_APP_INFO,
+			PApplicationName:   cstr("FinCore Vulkan Tetris"),
+			ApplicationVersion: 1,
+			PEngineName:        cstr("FinCore"),
+			EngineVersion:      7,
+			ApiVersion:         vulkan.VK_API_VERSION_1_0,
 		}
 		instInfo := vulkan.InstanceCreateInfo{
-			sType:                   vulkan.VK_STRUCTURE_TYPE_INST_CI,
-			pApplicationInfo:        ptrAddr(&appInfo),
-			enabledExtensionCount:   extCount,
-			ppEnabledExtensionNames: extPtr,
+			SType:                   vulkan.VK_STRUCTURE_TYPE_INST_CI,
+			PApplicationInfo:        ptrAddr(&appInfo),
+			EnabledExtensionCount:   extCount,
+			PpEnabledExtensionNames: extPtr,
 		}
 		if vulkan.CreateInstance(&instInfo, 0, &r.instance) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -430,7 +430,7 @@ func (r *Renderer) Init(
 			var qProps [MaxQueueFams]vulkan.QueueFamilyProperties
 			vulkan.GetPhysicalDeviceQueueFamilyProperties(pd, &qCount, &qProps[0])
 			for qi := u32(0); qi < qCount; qi++ {
-				if (qProps[qi].queueFlags & vulkan.VK_QUEUE_GRAPHICS_BIT) != 0 {
+				if (qProps[qi].QueueFlags & vulkan.VK_QUEUE_GRAPHICS_BIT) != 0 {
 					var sup u32 = 0
 					_ = vulkan.GetPhysicalDeviceSurfaceSupportKHR(pd, qi, r.surface, &sup)
 					if sup != 0 {
@@ -451,18 +451,18 @@ func (r *Renderer) Init(
 
 		var prio f32 = 1.0
 		qInfo := vulkan.DeviceQueueCreateInfo{
-			sType:            vulkan.VK_STRUCTURE_TYPE_DEV_Q_CI,
-			queueFamilyIndex: r.queueFam,
-			queueCount:       1,
-			pQueuePriorities: ptrAddr(&prio),
+			SType:            vulkan.VK_STRUCTURE_TYPE_DEV_Q_CI,
+			QueueFamilyIndex: r.queueFam,
+			QueueCount:       1,
+			PQueuePriorities: ptrAddr(&prio),
 		}
 		devExt := [1]u64{cstr("VK_KHR_swapchain")}
 		devInfo := vulkan.DeviceCreateInfo{
-			sType:                   vulkan.VK_STRUCTURE_TYPE_DEV_CI,
-			queueCreateInfoCount:    1,
-			pQueueCreateInfos:       ptrAddr(&qInfo),
-			enabledExtensionCount:   1,
-			ppEnabledExtensionNames: ptrAddr(&devExt[0]),
+			SType:                   vulkan.VK_STRUCTURE_TYPE_DEV_CI,
+			QueueCreateInfoCount:    1,
+			PQueueCreateInfos:       ptrAddr(&qInfo),
+			EnabledExtensionCount:   1,
+			PpEnabledExtensionNames: ptrAddr(&devExt[0]),
 		}
 		if vulkan.CreateDevice(r.physDevice, &devInfo, 0, &r.device) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -475,14 +475,14 @@ func (r *Renderer) Init(
 
 		// Pipeline layout with 32-byte PushData constants
 		pcr := vulkan.PushConstantRange{
-			stageFlags: vulkan.VK_SHADER_STAGE_VERT_FRAG,
-			offset:     0,
-			size:       32,
+			StageFlags: vulkan.VK_SHADER_STAGE_VERT_FRAG,
+			Offset:     0,
+			Size:       32,
 		}
 		plInfo := vulkan.PipelineLayoutCreateInfo{
-			sType:                  vulkan.VK_STRUCTURE_TYPE_PIPE_LAY_CI,
-			pushConstantRangeCount: 1,
-			pPushConstantRanges:    ptrAddr(&pcr),
+			SType:                  vulkan.VK_STRUCTURE_TYPE_PIPE_LAY_CI,
+			PushConstantRangeCount: 1,
+			PPushConstantRanges:    ptrAddr(&pcr),
 		}
 		if vulkan.CreatePipelineLayout(r.device, &plInfo, 0, &r.pipeLayout) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -494,28 +494,28 @@ func (r *Renderer) Init(
 
 		// Command pool & primary command buffer
 		cpInfo := vulkan.CommandPoolCreateInfo{
-			sType:            vulkan.VK_STRUCTURE_TYPE_CMD_POOL_CI,
-			flags:            vulkan.VK_CMD_POOL_RESET_BIT,
-			queueFamilyIndex: r.queueFam,
+			SType:            vulkan.VK_STRUCTURE_TYPE_CMD_POOL_CI,
+			Flags:            vulkan.VK_CMD_POOL_RESET_BIT,
+			QueueFamilyIndex: r.queueFam,
 		}
 		if vulkan.CreateCommandPool(r.device, &cpInfo, 0, &r.cmdPool) != vulkan.VK_SUCCESS {
 			return ErrIO
 		}
 		cbAlloc := vulkan.CommandBufferAllocateInfo{
-			sType:              vulkan.VK_STRUCTURE_TYPE_CMD_ALLOC,
-			commandPool:        r.cmdPool,
-			level:              vulkan.VK_CMD_BUF_LEVEL_PRIMARY,
-			commandBufferCount: 1,
+			SType:              vulkan.VK_STRUCTURE_TYPE_CMD_ALLOC,
+			CommandPool:        r.cmdPool,
+			Level:              vulkan.VK_CMD_BUF_LEVEL_PRIMARY,
+			CommandBufferCount: 1,
 		}
 		if vulkan.AllocateCommandBuffers(r.device, &cbAlloc, &r.cmdBuf) != vulkan.VK_SUCCESS {
 			return ErrIO
 		}
 
 		// Sync objects
-		semInfo := vulkan.SemaphoreCreateInfo{sType: vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CI}
+		semInfo := vulkan.SemaphoreCreateInfo{SType: vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CI}
 		fenceInfo := vulkan.FenceCreateInfo{
-			sType: vulkan.VK_STRUCTURE_TYPE_FENCE_CI,
-			flags: vulkan.VK_FENCE_CREATE_SIGNALED_BIT,
+			SType: vulkan.VK_STRUCTURE_TYPE_FENCE_CI,
+			Flags: vulkan.VK_FENCE_CREATE_SIGNALED_BIT,
 		}
 		if vulkan.CreateSemaphore(r.device, &semInfo, 0, &r.semAvailable) != vulkan.VK_SUCCESS {
 			return ErrIO
@@ -557,32 +557,32 @@ func (r *Renderer) BeginFrame(bgR f32, bgG f32, bgB f32) (bool, error) with Div 
 		_ = vulkan.ResetFences(r.device, 1, &r.inFlightFence)
 		_ = vulkan.ResetCommandBuffer(r.cmdBuf, 0)
 
-		bi := vulkan.CommandBufferBeginInfo{sType: vulkan.VK_STRUCTURE_TYPE_CMD_BEGIN}
+		bi := vulkan.CommandBufferBeginInfo{SType: vulkan.VK_STRUCTURE_TYPE_CMD_BEGIN}
 		if vulkan.BeginCommandBuffer(r.cmdBuf, &bi) != vulkan.VK_SUCCESS {
 			return false, ErrIO
 		}
 
 		clearCol := [4]f32{bgR, bgG, bgB, 1.0}
 		rpBegin := vulkan.RenderPassBeginInfo{
-			sType:           vulkan.VK_STRUCTURE_TYPE_RP_BEGIN,
-			renderPass:      r.renderPass,
-			framebuffer:     r.framebuffers[r.curImgIdx],
-			renderArea:      vulkan.Rect2D{offsetX: 0, offsetY: 0, extentW: r.extentW, extentH: r.extentH},
-			clearValueCount: 1,
-			pClearValues:    ptrAddr(&clearCol[0]),
+			SType:           vulkan.VK_STRUCTURE_TYPE_RP_BEGIN,
+			RenderPass:      r.renderPass,
+			Framebuffer:     r.framebuffers[r.curImgIdx],
+			RenderArea:      vulkan.Rect2D{OffsetX: 0, OffsetY: 0, ExtentW: r.extentW, ExtentH: r.extentH},
+			ClearValueCount: 1,
+			PClearValues:    ptrAddr(&clearCol[0]),
 		}
 		vulkan.CmdBeginRenderPass(r.cmdBuf, &rpBegin, vulkan.VK_SUBPASS_CONTENTS_INLINE)
 		vulkan.CmdBindPipeline(r.cmdBuf, vulkan.VK_PIPELINE_BIND_GRAPHICS, r.pipeline)
 
 		vp := vulkan.Viewport{
-			x:        0.0,
-			y:        0.0,
-			width:    f32(r.extentW),
-			height:   f32(r.extentH),
-			minDepth: 0.0,
-			maxDepth: 1.0,
+			X:        0.0,
+			Y:        0.0,
+			Width:    f32(r.extentW),
+			Height:   f32(r.extentH),
+			MinDepth: 0.0,
+			MaxDepth: 1.0,
 		}
-		sc := vulkan.Rect2D{offsetX: 0, offsetY: 0, extentW: r.extentW, extentH: r.extentH}
+		sc := vulkan.Rect2D{OffsetX: 0, OffsetY: 0, ExtentW: r.extentW, ExtentH: r.extentH}
 		vulkan.CmdSetViewport(r.cmdBuf, 0, 1, &vp)
 		vulkan.CmdSetScissor(r.cmdBuf, 0, 1, &sc)
 		r.inFrame = true
@@ -627,24 +627,24 @@ func (r *Renderer) EndFrame() bool with Div {
 
 		waitStage := vulkan.VK_STAGE_COLOR_ATT_OUT_BIT
 		sub := vulkan.SubmitInfo{
-			sType:                vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO,
-			waitSemaphoreCount:   1,
-			pWaitSemaphores:      ptrAddr(&r.semAvailable),
-			pWaitDstStageMask:    ptrAddr(&waitStage),
-			commandBufferCount:   1,
-			pCommandBuffers:      ptrAddr(&r.cmdBuf),
-			signalSemaphoreCount: 1,
-			pSignalSemaphores:    ptrAddr(&r.semFinished),
+			SType:                vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+			WaitSemaphoreCount:   1,
+			PWaitSemaphores:      ptrAddr(&r.semAvailable),
+			PWaitDstStageMask:    ptrAddr(&waitStage),
+			CommandBufferCount:   1,
+			PCommandBuffers:      ptrAddr(&r.cmdBuf),
+			SignalSemaphoreCount: 1,
+			PSignalSemaphores:    ptrAddr(&r.semFinished),
 		}
 		_ = vulkan.QueueSubmit(r.queue, 1, &sub, r.inFlightFence)
 
 		pres := vulkan.PresentInfoKHR{
-			sType:              vulkan.VK_STRUCTURE_TYPE_PRESENT_INFO,
-			waitSemaphoreCount: 1,
-			pWaitSemaphores:    ptrAddr(&r.semFinished),
-			swapchainCount:     1,
-			pSwapchains:        ptrAddr(&r.swapchain),
-			pImageIndices:      ptrAddr(&r.curImgIdx),
+			SType:              vulkan.VK_STRUCTURE_TYPE_PRESENT_INFO,
+			WaitSemaphoreCount: 1,
+			PWaitSemaphores:    ptrAddr(&r.semFinished),
+			SwapchainCount:     1,
+			PSwapchains:        ptrAddr(&r.swapchain),
+			PImageIndices:      ptrAddr(&r.curImgIdx),
 		}
 		res := vulkan.QueuePresentKHR(r.queue, &pres)
 		return res == vulkan.VK_ERROR_OUT_OF_DATE_KHR || res == vulkan.VK_SUBOPTIMAL_KHR
