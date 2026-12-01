@@ -88,110 +88,107 @@ func pollWebInput() with Div {
 			break
 		}
 		isRep := rep != 0
-		if kind == 3 {
+		match kind {
+		3 -> {
 			// Keyboard KeyDown (KEY_MAP codes in web_bundle.fc)
 			// 1=Esc, 2=Enter, 3=Space, 4=Left, 5=Right, 6=Up, 7=Down,
 			// 8=A, 9=C, 10=D, 11=P, 12=Q, 13=R, 14=S, 15=W, 16=X, 17=Z
-			if key == 4 || key == 8 {
-				if !isRep {
+			if !isRep {
+				match key {
+				4 | 8 -> {
 					webInput.heldLeft = true
 					webInput.horizDir = -1
 					webInput.dasTimer = 0
 					webInput.dasActive = false
 					_ = webState.Move(-1)
 				}
-			} else if key == 5 || key == 10 {
-				if !isRep {
+				5 | 10 -> {
 					webInput.heldRight = true
 					webInput.horizDir = 1
 					webInput.dasTimer = 0
 					webInput.dasActive = false
 					_ = webState.Move(1)
 				}
-			} else if key == 7 || key == 14 {
-				if !isRep {
+				7 | 14 -> {
 					webInput.heldDown = true
 					webInput.softTimer = 0
 					_ = webState.SoftDrop()
 				}
-			} else if key == 6 || key == 15 || key == 16 {
-				if !isRep {
-					_ = webState.Rotate(1)
+				6 | 15 | 16 -> _ = webState.Rotate(1)
+				17 -> _ = webState.Rotate(-1)
+				3 -> webState.HardDrop()
+				9 -> _ = webState.Hold()
+				11 -> {
+					if !webState.GameOver {
+						webState.Paused = !webState.Paused
+					}
 				}
-			} else if key == 17 {
-				if !isRep {
-					_ = webState.Rotate(-1)
+				13 -> restartWebGame()
+				2 -> {
+					if webState.GameOver {
+						restartWebGame()
+					}
 				}
-			} else if key == 3 {
-				if !isRep {
-					webState.HardDrop()
-				}
-			} else if key == 9 {
-				if !isRep {
-					_ = webState.Hold()
-				}
-			} else if key == 11 {
-				if !isRep && !webState.GameOver {
-					webState.Paused = !webState.Paused
-				}
-			} else if key == 13 || (key == 2 && webState.GameOver) {
-				if !isRep {
-					restartWebGame()
+				_ -> {}
 				}
 			}
-		} else if kind == 4 {
+		}
+		4 -> {
 			// Keyboard KeyUp
-			if key == 4 || key == 8 {
-				webInput.heldLeft = false
-			} else if key == 5 || key == 10 {
-				webInput.heldRight = false
-			} else if key == 7 || key == 14 {
-				webInput.heldDown = false
+			match key {
+			4 | 8 -> webInput.heldLeft = false
+			5 | 10 -> webInput.heldRight = false
+			7 | 14 -> webInput.heldDown = false
+			_ -> {}
 			}
-		} else if kind == 5 {
+		}
+		5 -> {
 			// Gamepad ButtonDown (100=A,101=B,102=X,103=Y,104=LB,105=RB,106=Back,107=Start,108=Up,109=Down,110=Left,111=Right)
-			if key == 110 {
+			match key {
+			110 -> {
 				webInput.heldLeft = true
 				webInput.horizDir = -1
 				webInput.dasTimer = 0
 				webInput.dasActive = false
 				_ = webState.Move(-1)
-			} else if key == 111 {
+			}
+			111 -> {
 				webInput.heldRight = true
 				webInput.horizDir = 1
 				webInput.dasTimer = 0
 				webInput.dasActive = false
 				_ = webState.Move(1)
-			} else if key == 109 {
+			}
+			109 -> {
 				webInput.heldDown = true
 				webInput.softTimer = 0
 				_ = webState.SoftDrop()
-			} else if key == 108 || key == 103 {
-				webState.HardDrop()
-			} else if key == 100 {
-				_ = webState.Rotate(1)
-			} else if key == 101 {
-				_ = webState.Rotate(-1)
-			} else if key == 102 || key == 104 || key == 105 {
-				_ = webState.Hold()
-			} else if key == 107 {
+			}
+			108 | 103 -> webState.HardDrop()
+			100 -> _ = webState.Rotate(1)
+			101 -> _ = webState.Rotate(-1)
+			102 | 104 | 105 -> _ = webState.Hold()
+			107 -> {
 				if webState.GameOver {
 					restartWebGame()
 				} else {
 					webState.Paused = !webState.Paused
 				}
-			} else if key == 106 {
-				restartWebGame()
 			}
-		} else if kind == 6 {
+			106 -> restartWebGame()
+			_ -> {}
+			}
+		}
+		6 -> {
 			// Gamepad ButtonUp
-			if key == 110 {
-				webInput.heldLeft = false
-			} else if key == 111 {
-				webInput.heldRight = false
-			} else if key == 109 {
-				webInput.heldDown = false
+			match key {
+			110 -> webInput.heldLeft = false
+			111 -> webInput.heldRight = false
+			109 -> webInput.heldDown = false
+			_ -> {}
 			}
+		}
+		_ -> {}
 		}
 	}
 }
