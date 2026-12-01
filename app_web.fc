@@ -3,7 +3,7 @@
 // WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
 package main
 
-import "github.com/fincore-lang/finc-tetris/game"
+import "github.com/fincore-lang/tetris/game"
 
 extern "fc_web_init" func webInit(w i32, h i32, titlePtr u64, titleLen usize) i32
 extern "fc_web_begin_frame" func webBeginFrame(r f32, g f32, b f32)

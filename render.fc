@@ -2,7 +2,7 @@
 // Linux (Wayland/X11 + Vulkan), Windows (Win32 + Vulkan), and Browser (WASM + WebGPU)!
 package main
 
-import "github.com/fincore-lang/finc-tetris/game"
+import "github.com/fincore-lang/tetris/game"
 
 // ---------------------------------------------------------------------------
 // Shared Pure-FinCore UI & Board Renderer
