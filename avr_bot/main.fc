@@ -14,7 +14,8 @@
 //
 // Flash directly to RobotDyn Micro / Arduino Micro (ATmega32U4):
 //   sudo flash --target=avr --port=/dev/ttyACM0 ./avr_bot
-package main
+// Uses explicit `Globals` for direct 8-bit AVR SRAM addressing (saves ~4 KiB Flash vs pointer-indirect struct fields under ATmega32U4's 28 KiB limit).
+package main with Clock, Div, Globals
 
 import "github.com/fincore-lang/avr"
 

@@ -1,7 +1,7 @@
 // WebGPU + WebAssembly Browser Target (`finc build --target=web -o finc-tetris.html .`)
 // Runs the EXACT same `game/` SRS engine, `render.fc` HUD, and `shaders.fc` (compiled to
 // WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
-package main
+package main with Stdio, Div, Unsafe, Globals
 
 import "github.com/fincore-lang/tetris/game"
 
