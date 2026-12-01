@@ -14,7 +14,7 @@
 //
 // Flash directly to RobotDyn Micro / Arduino Micro (ATmega32U4):
 //   sudo flash --target=avr --port=/dev/ttyACM0 ./avr_bot
-// Uses explicit `Globals` for direct 8-bit AVR SRAM addressing (saves ~4 KiB Flash vs pointer-indirect struct fields under ATmega32U4's 28 KiB limit).
+// Transitive `Globals` comes solely from `avr` USB SIE peripheral state (0 own globals here).
 package main with Clock, Div, Globals
 
 import "github.com/fincore-lang/avr"
@@ -37,12 +37,12 @@ type MovePlan struct {
 	Valid u8
 }
 
-var (
-	aiBoard [20]u16
-	aiSim   [20]u16
-	aiCx    [4]i8
-	aiCy    [4]i8
-)
+type BotAI struct {
+	cx    [4]i8
+	cy    [4]i8
+	board [20]u16
+	sim   [20]u16
+}
 
 // usbWaitMs waits `ms` milliseconds using Timer0 hardware ticks while continuously
 // servicing USB EP0 control packets so enumeration/host polls never stall.
@@ -71,7 +71,7 @@ func tapKey(clock Clock, tx *avr.Pin[avr.Output], key u8) with Div {
 // loadPieceCells computes the exact 4 local (x, y) cells for (kind, rot) matching
 // `finc-tetris/game/tetris.fc` SRS base shapes and rotation math identically.
 // Each piece packs its 4 (x,y) base cells into 16 bits (4 bits per cell: (y<<2)|x).
-func loadPieceCells(kind u8, rot u8) {
+func (ai *BotAI) loadPieceCells(kind u8, rot u8) {
 	var packed u16 = 0x6542 // KindL: (2,0),(0,1),(1,1),(2,1)
 	if kind == KindI {
 		packed = 0x7654 // (0,1),(1,1),(2,1),(3,1)
@@ -88,8 +88,8 @@ func loadPieceCells(kind u8, rot u8) {
 	}
 	for i := u8(0); i < 4; i++ {
 		nib := u8(packed & 0x0F)
-		aiCx[usize(i)] = i8(nib & 3)
-		aiCy[usize(i)] = i8(nib >> 2)
+		ai.cx[usize(i)] = i8(nib & 3)
+		ai.cy[usize(i)] = i8(nib >> 2)
 		packed = packed >> 4
 	}
 	if kind == KindO {
@@ -103,18 +103,18 @@ func loadPieceCells(kind u8, rot u8) {
 	r := rot & 3
 	for step := u8(0); step < r; step++ {
 		for i := u8(0); i < 4; i++ {
-			ox := aiCx[usize(i)]
-			oy := aiCy[usize(i)]
-			aiCx[usize(i)] = box - 1 - oy
-			aiCy[usize(i)] = ox
+			ox := ai.cx[usize(i)]
+			oy := ai.cy[usize(i)]
+			ai.cx[usize(i)] = box - 1 - oy
+			ai.cy[usize(i)] = ox
 		}
 	}
 }
 
-// unpackBoard decodes the 25-byte 10x20 bitmap from `usbRxBuf[2..26]` into `aiBoard[0..19]`.
-func unpackBoard() {
+// unpackBoard decodes the 25-byte 10x20 bitmap from `usbRxBuf[2..26]` into `ai.board[0..19]`.
+func (ai *BotAI) unpackBoard() {
 	for r := u8(0); r < 20; r++ {
-		aiBoard[usize(r)] = 0
+		ai.board[usize(r)] = 0
 	}
 	var idx u8 = 0
 	for r := u8(0); r < 20; r++ {
@@ -127,19 +127,19 @@ func unpackBoard() {
 			}
 			idx++
 		}
-		aiBoard[usize(r)] = rowMask
+		ai.board[usize(r)] = rowMask
 	}
 }
 
-func pieceFitsAt(px i8, py i8) bool {
+func (ai *BotAI) pieceFitsAt(px i8, py i8) bool {
 	for i := u8(0); i < 4; i++ {
-		x := px + aiCx[usize(i)]
-		y := py + aiCy[usize(i)]
+		x := px + ai.cx[usize(i)]
+		y := py + ai.cy[usize(i)]
 		if x < 0 || x >= 10 || y >= 20 {
 			return false
 		}
 		if y >= 0 {
-			if (aiBoard[usize(y)] & (u16(1) << u8(x))) != 0 {
+			if (ai.board[usize(y)] & (u16(1) << u8(x))) != 0 {
 				return false
 			}
 		}
@@ -149,7 +149,7 @@ func pieceFitsAt(px i8, py i8) bool {
 
 // chooseBestMove evaluates every legal (rot, x) placement on the 10x20 bitmask board
 // using classic El-Tetris / Lee genetic heuristic weights (integer-only, zero float).
-func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
+func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 	var best MovePlan
 	best.Rot = curRot
 	best.X = 3
@@ -164,20 +164,20 @@ func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 
 	for rot := u8(0); rot < maxRots; rot++ {
 		avr.UsbPoll()
-		loadPieceCells(kind, rot)
+		ai.loadPieceCells(kind, rot)
 
 		var minCx i8 = 4
 		var maxCx i8 = -4
 		var minCy i8 = 4
 		for i := u8(0); i < 4; i++ {
-			if aiCx[usize(i)] < minCx {
-				minCx = aiCx[usize(i)]
+			if ai.cx[usize(i)] < minCx {
+				minCx = ai.cx[usize(i)]
 			}
-			if aiCx[usize(i)] > maxCx {
-				maxCx = aiCx[usize(i)]
+			if ai.cx[usize(i)] > maxCx {
+				maxCx = ai.cx[usize(i)]
 			}
-			if aiCy[usize(i)] < minCy {
-				minCy = aiCy[usize(i)]
+			if ai.cy[usize(i)] < minCy {
+				minCy = ai.cy[usize(i)]
 			}
 		}
 
@@ -186,12 +186,12 @@ func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 		pxEnd := i8(9) - maxCx
 		for px := pxStart; px <= pxEnd; px++ {
 			py := -minCy - 2
-			if !pieceFitsAt(px, py) {
+			if !ai.pieceFitsAt(px, py) {
 				continue
 			}
 			// Hard-drop piece until landing
 			for step := u8(0); step < 24; step++ {
-				if pieceFitsAt(px, py+1) {
+				if ai.pieceFitsAt(px, py+1) {
 					py++
 				} else {
 					break
@@ -200,16 +200,16 @@ func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 
 			// Copy board & stamp landed piece
 			for r := u8(0); r < 20; r++ {
-				aiSim[usize(r)] = aiBoard[usize(r)]
+				ai.sim[usize(r)] = ai.board[usize(r)]
 			}
 			var topOut bool = false
 			for i := u8(0); i < 4; i++ {
-				x := px + aiCx[usize(i)]
-				y := py + aiCy[usize(i)]
+				x := px + ai.cx[usize(i)]
+				y := py + ai.cy[usize(i)]
 				if y < 0 {
 					topOut = true
 				} else {
-					aiSim[usize(y)] = aiSim[usize(y)] | (u16(1) << u8(x))
+					ai.sim[usize(y)] = ai.sim[usize(y)] | (u16(1) << u8(x))
 				}
 			}
 			if topOut {
@@ -221,17 +221,17 @@ func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 			var wRow i8 = 19
 			for step := u8(0); step < 20; step++ {
 				r := i8(19) - i8(step)
-				if aiSim[usize(r)] == 0x03FF {
+				if ai.sim[usize(r)] == 0x03FF {
 					cleared++
 				} else {
 					if wRow != r {
-						aiSim[usize(wRow)] = aiSim[usize(r)]
+						ai.sim[usize(wRow)] = ai.sim[usize(r)]
 					}
 					wRow--
 				}
 			}
 			for r := i8(0); r <= wRow; r++ {
-				aiSim[usize(r)] = 0
+				ai.sim[usize(r)] = 0
 			}
 
 			// Compute aggregate height, holes, and column bumpiness in a single pass
@@ -245,7 +245,7 @@ func chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 				var colH i32 = 0
 				var seenBlock bool = false
 				for r := u8(0); r < 20; r++ {
-					if (aiSim[usize(r)] & cMask) != 0 {
+					if (ai.sim[usize(r)] & cMask) != 0 {
 						if !seenBlock {
 							seenBlock = true
 							colH = i32(20 - r)
@@ -314,6 +314,7 @@ func main(clock Clock) error with Div {
 	// Bring up native ATmega32U4 Composite USB HID (Keyboard + WebHID Raw HID)
 	avr.UsbInit()
 
+	var bot BotAI
 	var lastSeq u8 = 0xFF
 	var movesDone u16 = 0
 	var lastBlink u32 = u32(clock.Now())
@@ -375,8 +376,8 @@ func main(clock Clock) error with Div {
 
 		// 1. Decode board & run 8-bit Tetris AI (RX LED glows while thinking!)
 		ledRX.On()
-		unpackBoard()
-		plan := chooseBestMove(curKind, curRot)
+		bot.unpackBoard()
+		plan := bot.chooseBestMove(curKind, curRot)
 		ledRX.Off()
 
 		if plan.Valid == 0 {
