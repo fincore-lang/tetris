@@ -10,8 +10,8 @@ A GPU-accelerated Tetris written in **100% FinCore** — **one codebase everywhe
 | **Live CPU + GPU Hot-Reload** | `make live` | Zero-restart live patching of CPU logic + Vulkan SPIR-V shaders (`~2 ms`) | **ZERO** (`finc` only!) |
 
 External FinCore dependencies fetched directly from GitHub via `finc get`:
-- [`github.com/rosenk/finc-vulkan`](https://github.com/rosenk/finc-vulkan) (`v0.2.0`)
-- [`github.com/rosenk/finc-window`](https://github.com/rosenk/finc-window) (`v0.1.1`)
+- [`github.com/fincore-lang/finc-vulkan`](https://github.com/fincore-lang/finc-vulkan) (`v0.4.0`)
+- [`github.com/fincore-lang/finc-window`](https://github.com/fincore-lang/finc-window) (`v0.3.0`)
 
 ## Architecture
 - **Shared Pure-FinCore Core (`game/`, `render.fc`, `shaders.fc`):**

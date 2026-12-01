@@ -1,5 +1,5 @@
-module github.com/rosenk/finc-tetris
+module github.com/fincore-lang/finc-tetris
 
-finc 0.11
-require github.com/rosenk/finc-vulkan v0.3.0
-require github.com/rosenk/finc-window v0.2.0
+finc 0.13.0
+require github.com/fincore-lang/finc-vulkan v0.4.0
+require github.com/fincore-lang/finc-window v0.3.0

@@ -1,11 +1,11 @@
 // Package vk implements a zero-GC, vertex-buffer-less Vulkan 2D quad renderer
-// built on top of `github.com/rosenk/finc-vulkan` and `github.com/rosenk/finc-window`
+// built on top of `github.com/fincore-lang/finc-vulkan` and `github.com/fincore-lang/finc-window`
 // (zero SDL3: Wayland + X11/XCB on Linux, Win32 on Windows).
 package vk with Div
 
 import (
-	"github.com/rosenk/finc-vulkan"
-	"github.com/rosenk/finc-window"
+	"github.com/fincore-lang/finc-vulkan"
+	"github.com/fincore-lang/finc-window"
 )
 
 const (

@@ -3,9 +3,9 @@
 package main
 
 import (
-	"github.com/rosenk/finc-tetris/game"
-	"github.com/rosenk/finc-tetris/vk"
-	"github.com/rosenk/finc-window"
+	"github.com/fincore-lang/finc-tetris/game"
+	"github.com/fincore-lang/finc-tetris/vk"
+	"github.com/fincore-lang/finc-window"
 	"std/flag"
 	"std/hot"
 	"std/json"
