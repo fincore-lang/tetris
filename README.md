@@ -21,6 +21,7 @@ External FinCore dependencies fetched directly from GitHub via `finc get`:
 - **Target Adapters:**
   - `app_native.fc` (`_native.fc`): Shared Linux & Windows desktop entrypoint using `finc-window` + `vk/` + `std/hot` live CPU & Vulkan shader hot-reload.
   - `app_web.fc` (`_web.fc`): Zero-dependency Browser WebGPU + WASM + HTML5 Gamepad + `localStorage` entrypoint.
+  - `avr_bot/`: 8-bit ATmega32U4 hardware Tetris AI + Composite USB HID Keyboard/WebHID bot using [`github.com/fincore-lang/avr`](https://github.com/fincore-lang/avr) (`v0.1.0`) — receives visual board snapshots over WebHID and physically types moves into the browser game!
 
 ## Controls
 
@@ -43,5 +44,6 @@ make test      # Linux zero-gcc build + headless self-test
 make run       # Launch native Wayland (or auto-fallback X11) Vulkan Tetris
 make live      # Launch with live CPU + GPU SPIR-V shader hot-reload!
 make build-win # Cross-compile native Windows finc-tetris.exe (zero SDL3.dll)
-make build-web # Compile 48 KB single-file WebGPU finc-tetris.html
+make build-web     # Compile 48 KB single-file WebGPU finc-tetris.html
+make build-avr-bot # Compile 8-bit ATmega32U4 USB HID hardware AI bot (avr_bot.hex)
 ```
