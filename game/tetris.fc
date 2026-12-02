@@ -14,16 +14,27 @@ const (
 	VisibleRows usize = 20
 )
 
-// Piece kinds (1..7 match non-empty board cell colors; 0 = empty)
+// PieceKind is a typed 1-byte tetromino enum (1..7 match non-empty board cell colors; 0 = empty).
+type PieceKind enum u8 {
+	None = 0
+	I    = 1 // Cyan
+	O    = 2 // Yellow
+	T    = 3 // Purple
+	S    = 4 // Green
+	Z    = 5 // Red
+	J    = 6 // Blue
+	L    = 7 // Orange
+}
+
 const (
 	KindNone u8 = 0
-	KindI    u8 = 1 // Cyan
-	KindO    u8 = 2 // Yellow
-	KindT    u8 = 3 // Purple
-	KindS    u8 = 4 // Green
-	KindZ    u8 = 5 // Red
-	KindJ    u8 = 6 // Blue
-	KindL    u8 = 7 // Orange
+	KindI    u8 = 1
+	KindO    u8 = 2
+	KindT    u8 = 3
+	KindS    u8 = 4
+	KindZ    u8 = 5
+	KindJ    u8 = 6
+	KindL    u8 = 7
 )
 
 type Cell struct {
@@ -39,67 +50,44 @@ type ColorRGB struct {
 
 // PieceColor returns the official vibrant SRS RGB color for piece kind 1..7.
 func PieceColor(kind u8) ColorRGB {
-	if kind == KindI {
-		return ColorRGB{R: 0.05, G: 0.88, B: 0.96} // Cyan
+	return match PieceKind(kind) {
+		PieceKind.I    -> ColorRGB{R: 0.05, G: 0.88, B: 0.96} // Cyan
+		PieceKind.O    -> ColorRGB{R: 0.98, G: 0.85, B: 0.12} // Yellow
+		PieceKind.T    -> ColorRGB{R: 0.72, G: 0.25, B: 0.96} // Purple
+		PieceKind.S    -> ColorRGB{R: 0.18, G: 0.88, B: 0.34} // Green
+		PieceKind.Z    -> ColorRGB{R: 0.96, G: 0.22, B: 0.28} // Red
+		PieceKind.J    -> ColorRGB{R: 0.20, G: 0.45, B: 0.98} // Blue
+		PieceKind.L    -> ColorRGB{R: 0.99, G: 0.56, B: 0.10} // Orange
+		PieceKind.None -> ColorRGB{R: 0.12, G: 0.13, B: 0.18}
 	}
-	if kind == KindO {
-		return ColorRGB{R: 0.98, G: 0.85, B: 0.12} // Yellow
-	}
-	if kind == KindT {
-		return ColorRGB{R: 0.72, G: 0.25, B: 0.96} // Purple
-	}
-	if kind == KindS {
-		return ColorRGB{R: 0.18, G: 0.88, B: 0.34} // Green
-	}
-	if kind == KindZ {
-		return ColorRGB{R: 0.96, G: 0.22, B: 0.28} // Red
-	}
-	if kind == KindJ {
-		return ColorRGB{R: 0.20, G: 0.45, B: 0.98} // Blue
-	}
-	if kind == KindL {
-		return ColorRGB{R: 0.99, G: 0.56, B: 0.10} // Orange
-	}
-	return ColorRGB{R: 0.12, G: 0.13, B: 0.18}
 }
 
 // Base 4x4 shapes for rotation 0 (coordinates in 0..3)
 func baseCells(kind u8) [4]Cell {
-	if kind == KindI {
-		return [4]Cell{Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}, Cell{X: 3, Y: 1}}
+	return match PieceKind(kind) {
+		PieceKind.I -> [4]Cell{Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}, Cell{X: 3, Y: 1}}
+		PieceKind.O -> [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+		PieceKind.T -> [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+		PieceKind.S -> [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}}
+		PieceKind.Z -> [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 1, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+		PieceKind.J -> [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
+		PieceKind.L | PieceKind.None -> [4]Cell{Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
 	}
-	if kind == KindO {
-		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
-	}
-	if kind == KindT {
-		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
-	}
-	if kind == KindS {
-		return [4]Cell{Cell{X: 1, Y: 0}, Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}}
-	}
-	if kind == KindZ {
-		return [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 1, Y: 0}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
-	}
-	if kind == KindJ {
-		return [4]Cell{Cell{X: 0, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
-	}
-	// KindL
-	return [4]Cell{Cell{X: 2, Y: 0}, Cell{X: 0, Y: 1}, Cell{X: 1, Y: 1}, Cell{X: 2, Y: 1}}
 }
 
 // PieceCells returns the 4 local (x, y) cells of piece kind at rotation rot (0..3).
 func PieceCells(kind u8, rot u8) [4]Cell {
 	cells := baseCells(kind)
-	if kind == KindO {
+	if PieceKind(kind) == PieceKind.O {
 		return cells
 	}
 	var box i32 = 3
-	if kind == KindI {
+	if PieceKind(kind) == PieceKind.I {
 		box = 4
 	}
 	r := rot & 3
-	for step := u8(0); step < r; step++ {
-		for i := usize(0); i < 4; i++ {
+	for range r {
+		for i := range 4 {
 			ox := cells[i].X
 			oy := cells[i].Y
 			cells[i].X = box - 1 - oy
