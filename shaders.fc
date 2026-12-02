@@ -36,29 +36,53 @@ shader(vertex) func QuadVert(vertexIdx i32, pc QuadPush) QuadVertOut {
 	}
 }
 
+// Smooth rounded-tile SDF (centered at UV = (0.5, 0.5)) whose exact analytic
+// surface normal is synthesized directly on the GPU via MIR reverse-mode `grad`!
+func tileBevelSDF(x f32, y f32) f32 {
+	ax := gpu.Abs(x) - f32(0.32)
+	ay := gpu.Abs(y) - f32(0.32)
+	qx := gpu.Max(ax, f32(0.0))
+	qy := gpu.Max(ay, f32(0.0))
+	return gpu.Sqrt(qx*qx+qy*qy+f32(0.0025)) - f32(0.14)
+}
+
+func tileBevelNormalX(x f32, y f32) f32 {
+	nx, _ := grad(tileBevelSDF, x, y)
+	return nx
+}
+
+func tileBevelNormalY(x f32, y f32) f32 {
+	_, ny := grad(tileBevelSDF, x, y)
+	return ny
+}
+
 shader(fragment) func QuadFrag(in QuadVertOut) gpu.Vec4 {
 	base := gpu.Vec3{X: in.Color.X, Y: in.Color.Y, Z: in.Color.Z}
 	mode := in.Color.W
 	white := gpu.Vec3{X: f32(1.0), Y: f32(1.0), Z: f32(1.0)}
 
 	if mode > f32(0.5) && mode < f32(1.5) {
-		// Mode 1: 3D bevelled glossy Tetris tile
-		b := f32(0.13)
+		// Mode 1: 3D bevelled glossy Tetris tile lit by exact analytic AD SDF normals!
 		outer := f32(0.04)
-		grad := gpu.Mix(f32(1.12), f32(0.88), in.UV.Y)
-		col := gpu.Scale3(base, grad)
+		cx := in.UV.X - f32(0.5)
+		cy := in.UV.Y - f32(0.5)
+		nx := tileBevelNormalX(cx, cy)
+		ny := tileBevelNormalY(cx, cy)
+		// Top-left key light direction (-0.707, -0.707) -> smooth analytic bevel shading
+		ndotl := nx*f32(-0.707) + ny*f32(-0.707)
+		shadeGrad := gpu.Mix(f32(1.10), f32(0.86), in.UV.Y)
+		lit := shadeGrad + ndotl*f32(0.42)
+		if lit < f32(0.38) {
+			lit = f32(0.38)
+		}
+		if lit > f32(1.42) {
+			lit = f32(1.42)
+		}
+		col := gpu.Scale3(base, lit)
 
-		// Top & left bright bevel
-		if in.UV.Y < b || in.UV.X < b {
-			col = gpu.Mix3(base, white, f32(0.42))
-		}
-		// Bottom & right deep shadow bevel
-		if in.UV.Y > f32(1.0)-b || in.UV.X > f32(1.0)-b {
-			col = gpu.Scale3(base, f32(0.45))
-		}
-		// Subtle glossy corner highlight
-		if in.UV.X > b && in.UV.X < f32(0.45) && in.UV.Y > b && in.UV.Y < f32(0.30) {
-			col = gpu.Mix3(col, white, f32(0.14))
+		// Specular highlight where analytic normal aligns with top-left light
+		if ndotl > f32(0.35) {
+			col = gpu.Mix3(col, white, (ndotl-f32(0.35))*f32(0.55))
 		}
 		// Crisp dark outer gap
 		if in.UV.X < outer || in.UV.X > f32(1.0)-outer || in.UV.Y < outer || in.UV.Y > f32(1.0)-outer {
