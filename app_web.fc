@@ -3,7 +3,11 @@
 // WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
 package main with Stdio, Div, Unsafe, Globals
 
-import "github.com/fincore-lang/tetris/game"
+import (
+	"github.com/fincore-lang/tetris/game"
+	"std/audio"
+	"std/ecs"
+)
 
 extern "fc_web_init" func webInit(w i32, h i32, titlePtr u64, titleLen usize) i32
 extern "fc_web_begin_frame" func webBeginFrame(r f32, g f32, b f32)
@@ -15,14 +19,24 @@ extern "fc_web_poll_event" func webPollEvent(outKind *u32, outKey *u32, outRep *
 extern "fc_web_now_ns" func webNowNs() u64
 extern "fc_web_storage_get" func webStorageGet(kPtr u64, kLen usize, dstPtr u64, dstCap usize) usize
 extern "fc_web_storage_set" func webStorageSet(kPtr u64, kLen usize, vPtr u64, vLen usize)
+extern "fc_web_audio_sfx" func webAudioSfx(f0 f32, f1 f32, durMs f32, wave i32, vol f32)
 
 var (
 	webState     game.State
+	webHistory   ecs.History[game.State, 16]
 	webInput     inputState
 	webSavedHigh u64
+	webPrevLines u32
+	webPrevLevel u32
 	webViewW     f32
 	webViewH     f32
 )
+
+func playTetrisSfx(sp audio.SynthSpec) with Div {
+	unsafe {
+		webAudioSfx(sp.FreqStart, sp.FreqEnd, sp.DurSec*f32(1000.0), i32(sp.Wave), sp.Volume)
+	}
+}
 
 type renderCtx struct {
 	w f32
@@ -73,6 +87,9 @@ func restartWebGame() with Div {
 		saveWebHighScore(webSavedHigh)
 	}
 	webState.Restart(1)
+	webHistory.Clear()
+	webPrevLines = 0
+	webPrevLevel = 1
 }
 
 func pollWebInput() with Div {
@@ -100,24 +117,53 @@ func pollWebInput() with Div {
 					webInput.horizDir = -1
 					webInput.dasTimer = 0
 					webInput.dasActive = false
-					_ = webState.Move(-1)
+					if webState.Move(-1) {
+						playTetrisSfx(audio.SfxMove())
+					}
 				}
 				5 | 10 -> {
 					webInput.heldRight = true
 					webInput.horizDir = 1
 					webInput.dasTimer = 0
 					webInput.dasActive = false
-					_ = webState.Move(1)
+					if webState.Move(1) {
+						playTetrisSfx(audio.SfxMove())
+					}
 				}
 				7 | 14 -> {
 					webInput.heldDown = true
 					webInput.softTimer = 0
 					_ = webState.SoftDrop()
 				}
-				6 | 15 | 16 -> _ = webState.Rotate(1)
-				17 -> _ = webState.Rotate(-1)
-				3 -> webState.HardDrop()
-				9 -> _ = webState.Hold()
+				6 | 15 | 16 -> {
+					if webState.Rotate(1) {
+						playTetrisSfx(audio.SfxRotate())
+					}
+				}
+				17 -> {
+					if webState.Rotate(-1) {
+						playTetrisSfx(audio.SfxRotate())
+					}
+				}
+				3 -> {
+					webHistory.Push(webState)
+					webState.HardDrop()
+					playTetrisSfx(audio.SfxHardDrop())
+				}
+				9 -> {
+					if webState.Hold() {
+						playTetrisSfx(audio.SfxPickup())
+					}
+				}
+				29 -> {
+					// KeyU: Time-Travel Undo last drop!
+					if prev, ok := webHistory.PopRewind(); ok {
+						webState = prev
+						webPrevLines = webState.Lines
+						webPrevLevel = webState.Level
+						playTetrisSfx(audio.SfxRewind())
+					}
+				}
 				11 -> {
 					if !webState.GameOver {
 						webState.Paused = !webState.Paused
@@ -213,6 +259,15 @@ func WebFrame(dtNs u64) with Div {
 	}
 	webInput.tickDAS(dt, &webState)
 	webState.Tick(dt)
+	if webState.Lines > webPrevLines {
+		cleared := webState.Lines - webPrevLines
+		webPrevLines = webState.Lines
+		playTetrisSfx(audio.SfxLineClear(cleared))
+	}
+	if webState.Level > webPrevLevel {
+		webPrevLevel = webState.Level
+		playTetrisSfx(audio.SfxLevelUp())
+	}
 	if webState.HighScore > webSavedHigh {
 		webSavedHigh = webState.HighScore
 		saveWebHighScore(webSavedHigh)
