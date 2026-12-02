@@ -1,0 +1,58 @@
+package game
+
+import "std/testing"
+
+func TestNewGameAndSevenBag(t *testing.T) {
+	g := New(42, 1, 0)
+	t.Assert(!g.GameOver, "fresh game is not over")
+	t.AssertEqUint(u64(g.Level), 1, "starts at level 1")
+	t.Assert(g.CurKind >= KindI && g.CurKind <= KindL, "active piece is valid kind")
+	t.Assert(g.NextPiece(0) >= KindI && g.NextPiece(0) <= KindL, "next piece 0 valid")
+	t.Assert(g.NextPiece(1) >= KindI && g.NextPiece(1) <= KindL, "next piece 1 valid")
+	t.Assert(g.NextPiece(2) >= KindI && g.NextPiece(2) <= KindL, "next piece 2 valid")
+}
+
+func TestMoveRotateHoldAndHardDrop(t *testing.T) {
+	g := New(12345, 1, 0)
+	startX := g.CurX
+	t.Assert(g.Move(-1), "move left succeeds")
+	t.AssertEqInt(i64(g.CurX), i64(startX-1), "X decremented by 1")
+	t.Assert(g.Move(1), "move right succeeds")
+	t.AssertEqInt(i64(g.CurX), i64(startX), "X restored")
+
+	// Hold allowed once per turn
+	t.Assert(g.Hold(), "first hold succeeds")
+	t.Assert(!g.Hold(), "second hold before lock rejected")
+
+	// HardDrop lands at GhostY and awards drop points
+	gy := g.GhostY()
+	t.Assert(gy > g.CurY, "ghost Y is below spawn")
+	g.HardDrop()
+	t.Assert(g.Score > 0, "hard drop increases score")
+	t.Assert(!g.HoldUsed, "next piece resets HoldUsed")
+}
+
+func TestLineClearAndScoring(t *testing.T) {
+	g := New(7, 1, 0)
+	// Fill bottom row except columns 3..6, then drop a horizontal KindI piece there
+	for c := usize(0); c < BoardW; c++ {
+		if c < 3 || c > 6 {
+			g.Board[BoardH-1][c] = KindJ
+		}
+	}
+	g.CurKind = KindI
+	g.CurRot = 0
+	g.CurX = 3
+	g.CurY = 0
+	g.HardDrop()
+	t.AssertEqUint(u64(g.Lines), 1, "single line cleared")
+	t.AssertEqUint(u64(g.LastClear), 1, "last clear recorded as 1")
+	t.Assert(g.Score >= 100, "line clear awarded at least 100 pts")
+
+	// Restart preserves high score
+	hs := g.HighScore
+	g.Restart(2)
+	t.AssertEqUint(g.Score, 0, "restart resets score")
+	t.AssertEqUint(g.HighScore, hs, "restart preserves high score")
+	t.AssertEqUint(u64(g.Level), 2, "restart sets start level")
+}

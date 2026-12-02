@@ -1,5 +1,4 @@
-FINC ?= /home/rossen/dev/finc/bin/finc
-FINCROOT ?= /home/rossen/dev/finc
+FINC ?= finc
 
 .PHONY: deps build build-win build-web build-avr-bot live run test clean
 
@@ -7,22 +6,22 @@ deps:
 	$(FINC) get
 
 build: deps
-	FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) build -o finc-tetris .
+	$(FINC) build -o finc-tetris .
 
 build-win: deps
-	FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) build --target=windows_amd64 -o finc-tetris.exe .
+	$(FINC) build --target=windows_amd64 -o finc-tetris.exe .
 
 build-web: deps
-	FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) build --target=web -o finc-tetris.html .
+	$(FINC) build --target=web -o finc-tetris.html .
 
 build-avr-bot:
-	cd avr_bot && $(FINC) get && FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) build --target=atmega32u4 -o ../avr_bot.hex .
+	cd avr_bot && $(FINC) get && $(FINC) build --target=atmega32u4 -o ../avr_bot.hex .
 
 live: deps
-	FINCROOT=$(FINCROOT) FINCORE_ROOT=$(FINCROOT) $(FINC) watch --live -o finc-tetris .
+	$(FINC) watch --live -o finc-tetris .
 
-test: build
-	./finc-tetris --test
+test:
+	$(FINC) test -v ./game
 
 run: build
 	./finc-tetris
