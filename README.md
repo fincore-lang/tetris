@@ -19,8 +19,8 @@ External FinCore dependencies fetched directly from GitHub via `finc get`:
   - `shaders.fc`: `shader(vertex) func QuadVert` & `shader(fragment) func QuadFrag` compiled natively by `finc` to **SPIR-V 1.3** (Linux & Windows Vulkan) AND **WebGPU 1.0 WGSL** (Browser) from the exact same source.
   - `render.fc`: Shared GPU board + bitmap HUD renderer and DAS (Delayed Auto Shift) input engine.
 - **Target Adapters:**
-  - `app_native.fc` (`_native.fc`): Shared Linux & Windows desktop entrypoint using `finc-window` + `vk/` + `std/hot` live CPU & Vulkan shader hot-reload.
-  - `app_web.fc` (`_web.fc`): Zero-dependency Browser WebGPU + WASM + HTML5 Gamepad + `localStorage` entrypoint.
+  - `app_native.fc` (`package main on linux || windows`): Shared Linux & Windows desktop entrypoint using `finc-window` + `vk/` + `std/hot` live CPU & Vulkan shader hot-reload.
+  - `app_web.fc` (`package main on web`): Zero-dependency Browser WebGPU + WASM + HTML5 Gamepad + `localStorage` entrypoint.
   - `avr_bot/`: 8-bit ATmega32U4 hardware Tetris AI + Composite USB HID Keyboard/WebHID bot using [`github.com/fincore-lang/avr`](https://github.com/fincore-lang/avr) (`v0.1.0`) — receives visual board snapshots over WebHID and physically types moves into the browser game!
 
 ## Controls

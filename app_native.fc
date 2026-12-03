@@ -1,6 +1,6 @@
 // Native Desktop Target (Linux Wayland/X11 + Windows Win32) — ZERO SDL3, ZERO GCC!
 // Includes atomic live CPU + GPU SPIR-V shader hot-reload (`finc watch --live .`).
-package main
+package main on linux || windows
 
 import (
 	"github.com/fincore-lang/tetris/game"
