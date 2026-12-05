@@ -53,7 +53,7 @@ func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mo
 }
 
 func loadWebHighScore() u64 with Div {
-	key := strBytes("finc_tetris_high")
+	key := strView("finc_tetris_high")
 	var buf [32]byte
 	var n usize = 0
 	unsafe {
@@ -73,7 +73,7 @@ func loadWebHighScore() u64 with Div {
 }
 
 func saveWebHighScore(score u64) with Div {
-	key := strBytes("finc_tetris_high")
+	key := strView("finc_tetris_high")
 	var buf [32]byte
 	n := uintToAscii(score, buf[:])
 	unsafe {
@@ -240,7 +240,7 @@ func pollWebInput() with Div {
 }
 
 func WebInit() with Div {
-	title := strBytes("FinCore WebGPU Tetris")
+	title := strView("FinCore WebGPU Tetris")
 	unsafe {
 		_ = webInit(820, 760, slicePtr(title), len(title))
 		seed := webNowNs() ^ u64(0x9e3779b97f4a7c15)
@@ -284,6 +284,6 @@ func WebFrame(dtNs u64) with Div {
 
 func main(io Stdio) error with Div {
 	WebInit()
-	_ = io.WriteStdout(strBytes("finc-tetris[web]: WebGPU + WASM initialized\n"))
+	_ = io.WriteStdout(strView("finc-tetris[web]: WebGPU + WASM initialized\n"))
 	return nil
 }
