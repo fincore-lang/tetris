@@ -247,7 +247,7 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 
 	var win window.Window
 	if !win.Open("FinCore Vulkan Tetris", 820, 760) {
-		_ = io.WriteStderr(strView("finc-tetris: failed to open window\n"))
+		_ = io.WriteStderr(const []byte("finc-tetris: failed to open window\n"))
 		return ErrIO
 	}
 	pw, ph := win.PixelSize()
@@ -256,7 +256,7 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 	vertSpv := getVertSpv()
 	fragSpv := getFragSpv()
 	if err := ren.Init(&win, pw, ph, vertSpv, fragSpv); err != nil {
-		_ = io.WriteStderr(strView("finc-tetris: Vulkan init failed\n"))
+		_ = io.WriteStderr(const []byte("finc-tetris: Vulkan init failed\n"))
 		return err
 	}
 	rctx := renderCtx{ren: &ren}
