@@ -1,7 +1,7 @@
 // Package vk implements a zero-GC, vertex-buffer-less Vulkan 2D quad renderer
 // built on top of `github.com/fincore-lang/vulkan` and `github.com/fincore-lang/window`
 // (zero SDL3: Wayland + X11/XCB on Linux, Win32 on Windows).
-package vk with Div
+package vk with Unsafe, Globals
 
 import (
 	"github.com/fincore-lang/vulkan"
@@ -63,7 +63,7 @@ func (r const *Renderer) Height() u32 {
 	return r.extentH
 }
 
-func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
+func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Unsafe {
 	unsafe {
 		var caps vulkan.SurfaceCapabilitiesKHR
 		if vulkan.GetPhysicalDeviceSurfaceCapabilitiesKHR(r.physDevice, r.surface, &caps) != vulkan.VK_SUCCESS {
@@ -230,7 +230,7 @@ func (r *Renderer) createSwapchainAndFBs(wantW u32, wantH u32) error with Div {
 	}
 }
 
-func (r *Renderer) destroySwapchain() with Div {
+func (r *Renderer) destroySwapchain() with Unsafe {
 	unsafe {
 		for i := u32(0); i < r.imageCount; i++ {
 			if r.framebuffers[i] != 0 {
@@ -250,7 +250,7 @@ func (r *Renderer) destroySwapchain() with Div {
 	}
 }
 
-func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, outPipe *u64) error with Div {
+func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, outPipe *u64) error with Unsafe {
 	unsafe {
 		var vertMod u64 = 0
 		var fragMod u64 = 0
@@ -350,7 +350,7 @@ func (r *Renderer) buildPipeline(vertSpv const []byte, fragSpv const []byte, out
 // ReloadShaders atomically replaces the active Vulkan graphics pipeline with newly
 // live-patched SPIR-V vertex and fragment shaders without closing the window or
 // losing game state.
-func (r *Renderer) ReloadShaders(vertSpv const []byte, fragSpv const []byte) error with Div {
+func (r *Renderer) ReloadShaders(vertSpv const []byte, fragSpv const []byte) error with Unsafe {
 	unsafe {
 		if r.device == 0 || r.pipeLayout == 0 || r.renderPass == 0 {
 			return ErrIO
@@ -377,7 +377,7 @@ func (r *Renderer) Init(
 	winH u32,
 	vertSpv const []byte,
 	fragSpv const []byte,
-) error with Div {
+) error with Unsafe {
 	unsafe {
 		var extCount u32 = 0
 		extPtr := win.VulkanExtensions(&extCount)
@@ -530,7 +530,7 @@ func (r *Renderer) Init(
 	}
 }
 
-func (r *Renderer) RecreateSwapchain(w u32, h u32) error with Div {
+func (r *Renderer) RecreateSwapchain(w u32, h u32) error with Unsafe {
 	unsafe {
 		if w == 0 || h == 0 {
 			return nil
@@ -543,7 +543,7 @@ func (r *Renderer) RecreateSwapchain(w u32, h u32) error with Div {
 
 // BeginFrame acquires a swapchain image and begins the render pass.
 // Returns (true, nil) if ready to draw, (false, nil) if swapchain needs resize.
-func (r *Renderer) BeginFrame(bgR f32, bgG f32, bgB f32) (bool, error) with Div {
+func (r *Renderer) BeginFrame(bgR f32, bgG f32, bgB f32) (bool, error) with Unsafe {
 	unsafe {
 		_ = vulkan.WaitForFences(r.device, 1, &r.inFlightFence, 1, 0xffffffffffffffff)
 		acq := vulkan.AcquireNextImageKHR(r.device, r.swapchain, 0xffffffffffffffff, r.semAvailable, 0, &r.curImgIdx)
@@ -592,7 +592,7 @@ func (r *Renderer) BeginFrame(bgR f32, bgG f32, bgB f32) (bool, error) with Div 
 
 // DrawRect draws one GPU quad in pixel coordinates (x, y, w, h) with style mode:
 //   0.0 = flat, 1.0 = 3D bevelled Tetris block, 2.0 = ghost outline, 3.0 = bordered grid cell
-func (r *Renderer) DrawRect(x f32, y f32, w f32, h f32, red f32, green f32, blue f32, mode f32) with Div {
+func (r *Renderer) DrawRect(x f32, y f32, w f32, h f32, red f32, green f32, blue f32, mode f32) with Unsafe {
 	unsafe {
 		if !r.inFrame || r.extentW == 0 || r.extentH == 0 {
 			return
@@ -616,7 +616,7 @@ func (r *Renderer) DrawRect(x f32, y f32, w f32, h f32, red f32, green f32, blue
 
 // EndFrame ends the render pass, submits the command buffer, and presents to the screen.
 // Returns true if swapchain should be recreated on next frame.
-func (r *Renderer) EndFrame() bool with Div {
+func (r *Renderer) EndFrame() bool with Unsafe {
 	unsafe {
 		if !r.inFrame {
 			return false
@@ -651,7 +651,7 @@ func (r *Renderer) EndFrame() bool with Div {
 	}
 }
 
-func (r *Renderer) Destroy() with Div {
+func (r *Renderer) Destroy() with Unsafe {
 	unsafe {
 		if r.device != 0 {
 			_ = vulkan.DeviceWaitIdle(r.device)
@@ -688,6 +688,6 @@ func (r *Renderer) Destroy() with Div {
 	}
 }
 
-func (r *Renderer) Drop() with Div {
+func (r *Renderer) Drop() with Unsafe {
 	r.Destroy()
 }

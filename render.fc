@@ -29,7 +29,7 @@ func uintToAscii(val u64, buf []byte) usize {
 	return n
 }
 
-func drawText(ctx *renderCtx, x f32, y f32, px f32, text const []byte, r f32, g f32, b f32) with Div {
+func drawText(ctx *renderCtx, x f32, y f32, px f32, text const []byte, r f32, g f32, b f32) with Unsafe {
 	cx := x
 	for i := usize(0); i < len(text); i++ {
 		rows := game.GlyphRows(text[i])
@@ -46,13 +46,13 @@ func drawText(ctx *renderCtx, x f32, y f32, px f32, text const []byte, r f32, g 
 	}
 }
 
-func drawUint(ctx *renderCtx, x f32, y f32, px f32, val u64, r f32, g f32, b f32) with Div {
+func drawUint(ctx *renderCtx, x f32, y f32, px f32, val u64, r f32, g f32, b f32) with Unsafe {
 	var buf [32]byte
 	n := uintToAscii(val, buf[:])
 	drawText(ctx, x, y, px, buf[:n], r, g, b)
 }
 
-func drawMiniPiece(ctx *renderCtx, bx f32, by f32, cell f32, kind u8) with Div {
+func drawMiniPiece(ctx *renderCtx, bx f32, by f32, cell f32, kind u8) with Unsafe {
 	if kind == game.KindNone {
 		return
 	}
@@ -69,7 +69,7 @@ func drawMiniPiece(ctx *renderCtx, bx f32, by f32, cell f32, kind u8) with Div {
 	}
 }
 
-func renderGame(ctx *renderCtx, fw f32, fh f32, st const *game.State, showGhost bool) with Div {
+func renderGame(ctx *renderCtx, fw f32, fh f32, st const *game.State, showGhost bool) with Unsafe {
 	// Compute responsive cell size centered in the window/canvas
 	cellH := (fh * 0.88) / 20.0
 	cellW := (fw * 0.44) / 10.0

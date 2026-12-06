@@ -15,7 +15,7 @@ type renderCtx struct {
 	ren *vk.Renderer
 }
 
-func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Div {
+func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Unsafe {
 	c.ren.DrawRect(x, y, w, h, r, g, b, mode)
 }
 
@@ -71,10 +71,10 @@ func pollWindowEvents(
 	savedHigh *u64,
 	startLvl u32,
 	needResize *bool,
-) bool with Div {
+) bool with Unsafe {
 	running := true
 	var ev window.Event
-	for win.PollEvent(&ev) {
+	for step := u32(0); step < 64 && win.PollEvent(&ev); step++ {
 		if ev.Kind == window.EventQuit {
 			running = false
 		} else if ev.Kind == window.EventResize {
@@ -224,7 +224,7 @@ func runSelfTest(io Stdio) error {
 	return nil
 }
 
-func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
+func main(io Stdio, env Env, fs FS, clock Clock) error with Guarded, Unsafe {
 	cli := flag.New("finc-tetris")
 	fLevel := cli.Uint("level", 'l', 1, "starting level (1-15)")
 	fNoGhost := cli.Bool("no-ghost", 0, false, "disable ghost piece preview")
@@ -328,6 +328,9 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Div {
 					needResize = true
 				}
 			}
+			FiberYield()
+		} else {
+			_ = clock.Sleep(16 * Millisecond)
 		}
 	}
 

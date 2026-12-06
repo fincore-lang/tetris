@@ -15,7 +15,7 @@
 // Flash directly to RobotDyn Micro / Arduino Micro (ATmega32U4):
 //   sudo flash --target=avr --port=/dev/ttyACM0 ./avr_bot
 // Transitive `Globals` comes solely from `avr` USB SIE peripheral state (0 own globals here).
-package main with Clock, Div, Globals
+package main with Clock, Guarded, Unsafe, Globals
 
 import "github.com/fincore-lang/avr"
 
@@ -57,7 +57,7 @@ type BotAI struct {
 
 // usbWaitMs waits `ms` milliseconds using Timer0 hardware ticks while continuously
 // servicing USB EP0 control packets so enumeration/host polls never stall.
-func usbWaitMs(clock Clock, ms u32) with Div {
+func usbWaitMs(clock Clock, ms u32) with Guarded, Unsafe {
 	t0 := u32(clock.Now())
 	for {
 		avr.UsbPoll()
@@ -65,12 +65,13 @@ func usbWaitMs(clock Clock, ms u32) with Div {
 		if now-t0 >= ms {
 			return
 		}
+		FiberYield()
 	}
 }
 
 // tapKey physically presses and releases a USB HID keyboard key on Interface 0,
 // blinking the on-board TX LED for every keystroke.
-func tapKey(clock Clock, tx *avr.Pin[avr.Output], key u8) with Div {
+func tapKey(clock Clock, tx *avr.Pin[avr.Output], key u8) with Guarded, Unsafe {
 	tx.On()
 	_ = avr.UsbKeyReport(0, key)
 	usbWaitMs(clock, 18)
@@ -155,7 +156,7 @@ func (ai *BotAI) pieceFitsAt(px i8, py i8) bool {
 
 // chooseBestMove evaluates every legal (rot, x) placement on the 10x20 bitmask board
 // using classic El-Tetris / Lee genetic heuristic weights (integer-only, zero float).
-func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Div {
+func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Unsafe {
 	var best MovePlan
 	best.Rot = curRot
 	best.X = 3
@@ -293,7 +294,7 @@ func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Div {
 	return best
 }
 
-func sendAck(seq u8, kind u8, rot u8, x i8, lines u8, moves u16, status u8) with Div {
+func sendAck(seq u8, kind u8, rot u8, x i8, lines u8, moves u16, status u8) with Unsafe {
 	avr.UsbSetTxByte(0, 'O')
 	avr.UsbSetTxByte(1, 'K')
 	avr.UsbSetTxByte(2, seq)
@@ -307,7 +308,7 @@ func sendAck(seq u8, kind u8, rot u8, x i8, lines u8, moves u16, status u8) with
 	_ = avr.UsbSendRaw32()
 }
 
-func main(clock Clock) error with Div {
+func main(clock Clock) error with Guarded, Unsafe {
 	// Configure all 3 on-board LEDs with FinCore compile-time linear typestates
 	ledL := avr.LedL().IntoOutput()
 	ledRX := avr.LedRX().IntoOutput()
@@ -326,6 +327,7 @@ func main(clock Clock) error with Div {
 	var lastBlink u32 = u32(clock.Now())
 
 	for {
+		FiberYield()
 		// Blink L slowly while waiting for USB host enumeration; solid ON once ready!
 		if avr.UsbConfigured() {
 			ledL.On()

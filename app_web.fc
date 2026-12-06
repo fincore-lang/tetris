@@ -1,7 +1,7 @@
 // WebGPU + WebAssembly Browser Target (`finc build --target=web -o finc-tetris.html .`)
 // Runs the EXACT same `game/` SRS engine, `render.fc` HUD, and `shaders.fc` (compiled to
 // WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
-package main on web with Stdio, Div, Unsafe, Globals
+package main on web with Stdio, Unsafe, Globals
 
 import (
 	"github.com/fincore-lang/tetris/game"
@@ -32,7 +32,7 @@ var (
 	webViewH     f32
 )
 
-func playTetrisSfx(sp audio.SynthSpec) with Div {
+func playTetrisSfx(sp audio.SynthSpec) with Unsafe {
 	unsafe {
 		webAudioSfx(sp.FreqStart, sp.FreqEnd, sp.DurSec*f32(1000.0), i32(sp.Wave), sp.Volume)
 	}
@@ -43,7 +43,7 @@ type renderCtx struct {
 	h f32
 }
 
-func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Div {
+func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Unsafe {
 	if c.w <= 0.0 || c.h <= 0.0 {
 		return
 	}
@@ -52,7 +52,7 @@ func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mo
 	}
 }
 
-func loadWebHighScore() u64 with Div {
+func loadWebHighScore() u64 with Unsafe {
 	key := const []byte("finc_tetris_high")
 	var buf [32]byte
 	var n usize = 0
@@ -72,7 +72,7 @@ func loadWebHighScore() u64 with Div {
 	return val
 }
 
-func saveWebHighScore(score u64) with Div {
+func saveWebHighScore(score u64) with Unsafe {
 	key := const []byte("finc_tetris_high")
 	var buf [32]byte
 	n := uintToAscii(score, buf[:])
@@ -81,7 +81,7 @@ func saveWebHighScore(score u64) with Div {
 	}
 }
 
-func restartWebGame() with Div {
+func restartWebGame() with Unsafe {
 	if webState.HighScore > webSavedHigh {
 		webSavedHigh = webState.HighScore
 		saveWebHighScore(webSavedHigh)
@@ -92,7 +92,7 @@ func restartWebGame() with Div {
 	webPrevLevel = 1
 }
 
-func pollWebInput() with Div {
+func pollWebInput() with Unsafe {
 	var kind u32 = 0
 	var key u32 = 0
 	var rep u32 = 0
@@ -239,7 +239,7 @@ func pollWebInput() with Div {
 	}
 }
 
-func WebInit() with Div {
+func WebInit() with Unsafe {
 	title := const []byte("FinCore WebGPU Tetris")
 	unsafe {
 		_ = webInit(820, 760, slicePtr(title), len(title))
@@ -251,7 +251,7 @@ func WebInit() with Div {
 	}
 }
 
-func WebFrame(dtNs u64) with Div {
+func WebFrame(dtNs u64) with Unsafe {
 	pollWebInput()
 	dt := dtNs
 	if dt > 100*Millisecond {
@@ -282,7 +282,7 @@ func WebFrame(dtNs u64) with Div {
 	}
 }
 
-func main(io Stdio) error with Div {
+func main(io Stdio) error with Unsafe {
 	WebInit()
 	_ = io.WriteStdout(const []byte("finc-tetris[web]: WebGPU + WASM initialized\n"))
 	return nil
