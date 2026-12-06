@@ -316,17 +316,21 @@ func main(clock Clock) error with Guarded, Unsafe {
 			}
 		})
 
-		// Fiber 2: Status LED Indicator (linear ownership of L / PC7)
+		// Fiber 2: Event-Driven Status LED Indicator (linear ownership of L / PC7).
+		// Blinks at 250ms while awaiting USB configuration (wakes immediately on SET_CONFIGURATION
+		// via FiberParkTimeout), then stays solid ON and parks completely (0 wakeups, 0% CPU!)
+		// until an actual USB bus reset occurs.
 		s.Go(func() with Guarded, Unsafe {
 			ledL := avr.LedL().IntoOutput()
 			ledL.Off()
 			for {
-				if avr.UsbConfigured() {
-					ledL.On()
-				} else {
+				if !avr.UsbConfigured() {
 					ledL.Toggle()
+					_ = avr.UsbWaitConfiguredTimeout(250 * Millisecond)
+				} else {
+					ledL.On()
+					avr.UsbWaitReset()
 				}
-				clock.Sleep(250 * Millisecond)
 			}
 			ledL.Release()
 		})
