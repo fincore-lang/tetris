@@ -7,10 +7,11 @@
 //   - Interface 1 (Vendor Raw HID 32B): Browser WebHID streams visual board snapshots from
 //     the rendered frame; ATmega32U4 evaluates all placements on an 8-bit 16 MHz CPU using
 //     a 40-byte bitmask board `[20]u16`, picks the optimal (rot, x), and physically types it!
-//   - Linear GPIO typestates (`github.com/fincore-lang/avr`) drive the 3 on-board LEDs:
-//       * L  (PC7): USB configured status (blinks while waiting, solid ON when connected)
-//       * RX (PB0): Flashes while receiving board snapshot & running 8-bit Tetris AI
-//       * TX (PD5): Flashes on every physical USB HID keystroke typed!
+//   - 3 Cooperative Fibers (`scope s := NewFiberScope(1, 2)`) on 8-bit 2.5 KiB SRAM:
+//       * Fiber 1 (USB Pump): continuously services USB EP0 control packets (`avr.UsbPoll`)
+//       * Fiber 2 (Status LED): owns `L` (PC7) linearly — blinks at 250ms until USB configured, then solid ON
+//       * Main Fiber (AI & Typer): receives WebHID board snapshots (`RX` PB0), runs pure Layer-2 Total
+//         8-bit Tetris AI, and types physical USB HID keystrokes (`TX` PD5) with `clock.Sleep`!
 //
 // Flash directly to RobotDyn Micro / Arduino Micro (ATmega32U4):
 //   sudo flash --target=avr --port=/dev/ttyACM0 ./avr_bot
@@ -55,29 +56,16 @@ type BotAI struct {
 	sim   [20]u16
 }
 
-// usbWaitMs waits `ms` milliseconds using Timer0 hardware ticks while continuously
-// servicing USB EP0 control packets so enumeration/host polls never stall.
-func usbWaitMs(clock Clock, ms u32) with Guarded, Unsafe {
-	t0 := u32(clock.Now())
-	for {
-		avr.UsbPoll()
-		now := u32(clock.Now())
-		if now-t0 >= ms {
-			return
-		}
-		FiberYield()
-	}
-}
-
 // tapKey physically presses and releases a USB HID keyboard key on Interface 0,
-// blinking the on-board TX LED for every keystroke.
-func tapKey(clock Clock, tx *avr.Pin[avr.Output], key u8) with Guarded, Unsafe {
+// blinking the on-board TX LED for every keystroke. Cooperative `clock.Sleep`
+// yields to the USB EP0 Pump and Status LED fibers automatically!
+func tapKey(clock Clock, tx *avr.Pin[avr.Output], key u8) with Unsafe {
 	tx.On()
 	_ = avr.UsbKeyReport(0, key)
-	usbWaitMs(clock, 18)
+	clock.Sleep(18 * Millisecond)
 	_ = avr.UsbKeyReport(0, avr.KeyNone)
 	tx.Off()
-	usbWaitMs(clock, 18)
+	clock.Sleep(18 * Millisecond)
 }
 
 // loadPieceCells computes the exact 4 local (x, y) cells for (kind, rot) matching
@@ -155,8 +143,9 @@ func (ai *BotAI) pieceFitsAt(px i8, py i8) bool {
 }
 
 // chooseBestMove evaluates every legal (rot, x) placement on the 10x20 bitmask board
-// using classic El-Tetris / Lee genetic heuristic weights (integer-only, zero float).
-func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Unsafe {
+// using classic El-Tetris / Lee genetic heuristic weights (100% pure Layer-2 Total, zero Unsafe).
+// Calls `FiberYield()` once per rotation so the USB EP0 Pump fiber stays responsive.
+func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan {
 	var best MovePlan
 	best.Rot = curRot
 	best.X = 3
@@ -170,7 +159,7 @@ func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Unsafe {
 	}
 
 	for rot := u8(0); rot < maxRots; rot++ {
-		avr.UsbPoll()
+		FiberYield()
 		ai.loadPieceCells(kind, rot)
 
 		var minCx i8 = 4
@@ -241,33 +230,33 @@ func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Unsafe {
 				ai.sim[usize(r)] = 0
 			}
 
-			// Compute aggregate height, holes, and column bumpiness in a single pass
-			var aggHeight i32 = 0
-			var holes i32 = 0
-			var bumpiness i32 = 0
-			var prevH i32 = 0
+			// Compute aggregate height, holes, and column bumpiness in a single pass (8/16-bit AVR math!)
+			var aggHeight i16 = 0
+			var holes i16 = 0
+			var bumpiness i16 = 0
+			var prevH i8 = 0
 
 			for c := u8(0); c < 10; c++ {
 				cMask := u16(1) << c
-				var colH i32 = 0
+				var colH i8 = 0
 				var seenBlock bool = false
 				for r := u8(0); r < 20; r++ {
 					if (ai.sim[usize(r)] & cMask) != 0 {
 						if !seenBlock {
 							seenBlock = true
-							colH = i32(20 - r)
+							colH = i8(20 - r)
 						}
 					} else if seenBlock {
 						holes++
 					}
 				}
-				aggHeight += colH
+				aggHeight += i16(colH)
 				if c > 0 {
 					diff := colH - prevH
 					if diff < 0 {
 						diff = -diff
 					}
-					bumpiness += diff
+					bumpiness += i16(diff)
 				}
 				prevH = colH
 			}
@@ -279,7 +268,7 @@ func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Unsafe {
 			}
 
 			// Classic Lee / El-Tetris heuristic weights (integer-scaled x100)
-			score := i32(cleared)*76 - aggHeight*51 - holes*36 - bumpiness*18 - i32(rotCost)
+			score := i32(cleared)*76 - i32(aggHeight)*51 - i32(holes)*36 - i32(bumpiness)*18 - i32(rotCost)
 
 			if best.Valid == 0 || score > bestScore {
 				bestScore = score
@@ -309,127 +298,137 @@ func sendAck(seq u8, kind u8, rot u8, x i8, lines u8, moves u16, status u8) with
 }
 
 func main(clock Clock) error with Guarded, Unsafe {
-	// Configure all 3 on-board LEDs with FinCore compile-time linear typestates
-	ledL := avr.LedL().IntoOutput()
-	ledRX := avr.LedRX().IntoOutput()
-	ledTX := avr.LedTX().IntoOutput()
-
-	ledL.Off()
-	ledRX.Off()
-	ledTX.Off()
-
 	// Bring up native ATmega32U4 Composite USB HID (Keyboard + WebHID Raw HID)
 	avr.UsbInit()
 
-	var bot BotAI
-	var lastSeq u8 = 0xFF
-	var movesDone u16 = 0
-	var lastBlink u32 = u32(clock.Now())
+	// Configure RX/TX LEDs for the Main AI/Typer fiber (L LED is owned linearly by Fiber 2!)
+	ledRX := avr.LedRX().IntoOutput()
+	ledTX := avr.LedTX().IntoOutput()
+	ledRX.Off()
+	ledTX.Off()
 
-	for {
-		FiberYield()
-		// Blink L slowly while waiting for USB host enumeration; solid ON once ready!
-		if avr.UsbConfigured() {
-			ledL.On()
-		} else {
-			now := u32(clock.Now())
-			if now-lastBlink >= 250 {
-				lastBlink = now
-				ledL.Toggle()
+	scope s := NewFiberScope(1, 2) {
+		// Fiber 1: USB EP0 Control & Keepalive Pump
+		s.Go(func() with Guarded, Unsafe {
+			for {
+				avr.UsbPoll()
+				FiberYield()
 			}
-		}
+		})
 
-		if !avr.UsbPollRaw32() {
-			continue
-		}
+		// Fiber 2: Status LED Indicator (linear ownership of L / PC7)
+		s.Go(func() with Guarded, Unsafe {
+			ledL := avr.LedL().IntoOutput()
+			ledL.Off()
+			for {
+				if avr.UsbConfigured() {
+					ledL.On()
+				} else {
+					ledL.Toggle()
+				}
+				clock.Sleep(250 * Millisecond)
+			}
+			ledL.Release()
+		})
 
-		// Verify packet magic header 'T', 'A'
-		if avr.UsbRxByte(0) != 'T' || avr.UsbRxByte(1) != 'A' {
-			continue
-		}
+		// Main Fiber (Slot 0): WebHID Receiver -> Pure 8-bit Tetris AI -> Key Typer
+		var bot BotAI
+		var lastSeq u8 = 0xFF
+		var movesDone u16 = 0
 
-		curKind := avr.UsbRxByte(27)
-		curX := i8(i16(avr.UsbRxByte(28)) - 128)
-		curRot := avr.UsbRxByte(29) & 3
-		seq := avr.UsbRxByte(30)
-		flags := avr.UsbRxByte(31)
+		for {
+			FiberYield()
+			if !avr.UsbPollRaw32() {
+				continue
+			}
 
-		// Deduplicate retransmissions of the same sequence ID
-		if seq == lastSeq {
-			continue
-		}
-		lastSeq = seq
+			// Verify packet magic header 'T', 'A'
+			if avr.UsbRxByte(0) != 'T' || avr.UsbRxByte(1) != 'A' {
+				continue
+			}
 
-		// Bit 1 = Paused: ignore until unpaused
-		if (flags & 2) != 0 {
-			sendAck(seq, curKind, curRot, curX, 0, movesDone, 2)
-			continue
-		}
+			curKind := avr.UsbRxByte(27)
+			curX := i8(i16(avr.UsbRxByte(28)) - 128)
+			curRot := avr.UsbRxByte(29) & 3
+			seq := avr.UsbRxByte(30)
+			flags := avr.UsbRxByte(31)
 
-		// Bit 0 = Game Over: press 'R' to auto-restart!
-		if (flags & 1) != 0 {
+			// Deduplicate retransmissions of the same sequence ID
+			if seq == lastSeq {
+				continue
+			}
+			lastSeq = seq
+
+			// Bit 1 = Paused: ignore until unpaused
+			if (flags & 2) != 0 {
+				sendAck(seq, curKind, curRot, curX, 0, movesDone, 2)
+				continue
+			}
+
+			// Bit 0 = Game Over: press 'R' to auto-restart!
+			if (flags & 1) != 0 {
+				ledRX.On()
+				clock.Sleep(120 * Millisecond)
+				tapKey(clock, &ledTX, avr.KeyR)
+				ledRX.Off()
+				movesDone = 0
+				sendAck(seq, 0, 0, 0, 0, movesDone, 1)
+				continue
+			}
+
+			if curKind < KindI || curKind > KindL {
+				sendAck(seq, curKind, curRot, curX, 0, movesDone, 3)
+				continue
+			}
+
+			// 1. Decode board & run pure 8-bit Tetris AI (RX LED glows while thinking!)
 			ledRX.On()
-			usbWaitMs(clock, 120)
-			tapKey(clock, &ledTX, avr.KeyR)
+			bot.unpackBoard()
+			plan := bot.chooseBestMove(curKind, curRot)
 			ledRX.Off()
-			movesDone = 0
-			sendAck(seq, 0, 0, 0, 0, movesDone, 1)
-			continue
-		}
 
-		if curKind < KindI || curKind > KindL {
-			sendAck(seq, curKind, curRot, curX, 0, movesDone, 3)
-			continue
-		}
+			if plan.Valid == 0 {
+				// Board nearly full -> just hard-drop
+				tapKey(clock, &ledTX, avr.KeySpace)
+				sendAck(seq, curKind, curRot, curX, 0, movesDone, 4)
+				continue
+			}
 
-		// 1. Decode board & run 8-bit Tetris AI (RX LED glows while thinking!)
-		ledRX.On()
-		bot.unpackBoard()
-		plan := bot.chooseBestMove(curKind, curRot)
-		ledRX.Off()
+			// 2. Execute rotations FIRST in the open top spawn zone
+			rotDelta := (plan.Rot - curRot) & 3
+			match rotDelta {
+			1 -> tapKey(clock, &ledTX, avr.KeyUp)
+			2 -> {
+				tapKey(clock, &ledTX, avr.KeyUp)
+				tapKey(clock, &ledTX, avr.KeyUp)
+			}
+			3 -> tapKey(clock, &ledTX, avr.KeyZ)
+			_ -> {}
+			}
 
-		if plan.Valid == 0 {
-			// Board nearly full -> just hard-drop
+			// 3. Execute horizontal translation (ArrowLeft / ArrowRight)
+			dx := plan.X - curX
+			if dx < 0 {
+				steps := u8(-dx)
+				for s := u8(0); s < steps; s++ {
+					tapKey(clock, &ledTX, avr.KeyLeft)
+				}
+			} else if dx > 0 {
+				steps := u8(dx)
+				for s := u8(0); s < steps; s++ {
+					tapKey(clock, &ledTX, avr.KeyRight)
+				}
+			}
+
+			// 4. Hard-drop (Space)!
 			tapKey(clock, &ledTX, avr.KeySpace)
-			sendAck(seq, curKind, curRot, curX, 0, movesDone, 4)
-			continue
-		}
+			movesDone++
 
-		// 2. Execute rotations FIRST in the open top spawn zone
-		rotDelta := (plan.Rot - curRot) & 3
-		match rotDelta {
-		1 -> tapKey(clock, &ledTX, avr.KeyUp)
-		2 -> {
-			tapKey(clock, &ledTX, avr.KeyUp)
-			tapKey(clock, &ledTX, avr.KeyUp)
+			// 5. Send telemetry ACK back to Browser Eyes over EP3 IN
+			sendAck(seq, curKind, plan.Rot, plan.X, plan.Lines, movesDone, 0)
 		}
-		3 -> tapKey(clock, &ledTX, avr.KeyZ)
-		_ -> {}
-		}
-
-		// 3. Execute horizontal translation (ArrowLeft / ArrowRight)
-		dx := plan.X - curX
-		if dx < 0 {
-			steps := u8(-dx)
-			for s := u8(0); s < steps; s++ {
-				tapKey(clock, &ledTX, avr.KeyLeft)
-			}
-		} else if dx > 0 {
-			steps := u8(dx)
-			for s := u8(0); s < steps; s++ {
-				tapKey(clock, &ledTX, avr.KeyRight)
-			}
-		}
-
-		// 4. Hard-drop (Space)!
-		tapKey(clock, &ledTX, avr.KeySpace)
-		movesDone++
-
-		// 5. Send telemetry ACK back to Browser Eyes over EP3 IN
-		sendAck(seq, curKind, plan.Rot, plan.X, plan.Lines, movesDone, 0)
 	}
 
-	ledL.Release()
 	ledRX.Release()
 	ledTX.Release()
 	return nil

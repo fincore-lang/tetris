@@ -1,6 +1,6 @@
 module github.com/fincore-lang/tetris
 
-finc 0.36.0
+finc 0.37.0
 require github.com/fincore-lang/vulkan v0.5.0
 require github.com/fincore-lang/window v0.6.0
 
