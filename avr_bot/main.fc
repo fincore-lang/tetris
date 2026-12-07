@@ -7,10 +7,11 @@
 //   - Interface 1 (Vendor Raw HID 32B): Browser WebHID streams visual board snapshots from
 //     the rendered frame; ATmega32U4 evaluates all placements on an 8-bit 16 MHz CPU using
 //     a 40-byte bitmask board `[20]u16`, picks the optimal (rot, x), and physically types it!
-//   - 3 Cooperative Fibers (`scope s := NewFiberScope(1, 2)`) on 8-bit 2.5 KiB SRAM:
+//   - 3 Cooperative Fibers (`std/fiber`: `s := rt.NewScope(1, 3)`) on 8-bit 2.5 KiB SRAM
+//     implemented purely in FinCore over one-shot continuations (`AutoDrop` `s.Drop()`):
 //       * Fiber 1 (USB Pump): continuously services USB EP0 control packets (`avr.UsbPoll`)
 //       * Fiber 2 (Status LED): owns `L` (PC7) linearly — blinks at 250ms until USB configured, then solid ON
-//       * Main Fiber (AI & Typer): receives WebHID board snapshots (`RX` PB0), runs pure Layer-2 Total
+//       * Fiber 3 (AI & Typer): receives WebHID board snapshots (`RX` PB0), runs pure Layer-2
 //         8-bit Tetris AI, and types physical USB HID keystrokes (`TX` PD5) with `clock.Sleep`!
 //
 // Flash directly to RobotDyn Micro / Arduino Micro (ATmega32U4):
@@ -18,7 +19,10 @@
 // Transitive `Globals` comes solely from `avr` USB SIE peripheral state (0 own globals here).
 package main with Clock, Guarded, Unsafe, Globals
 
-import "github.com/fincore-lang/avr"
+import (
+	"std/fiber"
+	"github.com/fincore-lang/avr"
+)
 
 type PieceKind enum u8 {
 	None = 0
@@ -143,9 +147,9 @@ func (ai *BotAI) pieceFitsAt(px i8, py i8) bool {
 }
 
 // chooseBestMove evaluates every legal (rot, x) placement on the 10x20 bitmask board
-// using classic El-Tetris / Lee genetic heuristic weights (100% pure Layer-2 Total, zero Unsafe).
-// Calls `FiberYield()` once per rotation so the USB EP0 Pump fiber stays responsive.
-func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan {
+// using classic El-Tetris / Lee genetic heuristic weights (zero Unsafe).
+// Calls `fiber.Yield()` once per rotation so the USB EP0 Pump fiber stays responsive.
+func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan with Guarded {
 	var best MovePlan
 	best.Rot = curRot
 	best.X = 3
@@ -159,7 +163,7 @@ func (ai *BotAI) chooseBestMove(kind u8, curRot u8) MovePlan {
 	}
 
 	for rot := u8(0); rot < maxRots; rot++ {
-		FiberYield()
+		fiber.Yield()
 		ai.loadPieceCells(kind, rot)
 
 		var minCx i8 = 4
@@ -297,51 +301,52 @@ func sendAck(seq u8, kind u8, rot u8, x i8, lines u8, moves u16, status u8) with
 	_ = avr.UsbSendRaw32()
 }
 
-func main(clock Clock) error with Guarded, Unsafe {
+func main(rt fiber.Runtime, clock Clock) error with Guarded, Unsafe {
 	// Bring up native ATmega32U4 Composite USB HID (Keyboard + WebHID Raw HID)
 	avr.UsbInit()
 
-	// Configure RX/TX LEDs for the Main AI/Typer fiber (L LED is owned linearly by Fiber 2!)
-	ledRX := avr.LedRX().IntoOutput()
-	ledTX := avr.LedTX().IntoOutput()
-	ledRX.Off()
-	ledTX.Off()
+	s := rt.NewScope(1, 3)
 
-	scope s := NewFiberScope(1, 2) {
-		// Fiber 1: USB EP0 Control & Keepalive Pump
-		s.Go(func() with Guarded, Unsafe {
-			for {
-				avr.UsbPoll()
-				FiberYield()
+	// Fiber 1: USB EP0 Control & Keepalive Pump
+	s.Go(func() with Guarded, Unsafe {
+		for {
+			avr.UsbPoll()
+			fiber.Yield()
+		}
+	})
+
+	// Fiber 2: Event-Driven Status LED Indicator (linear ownership of L / PC7).
+	// Blinks at 250ms while awaiting USB configuration (wakes immediately on SET_CONFIGURATION
+	// via FiberParkTimeout), then stays solid ON and parks completely (0 wakeups, 0% CPU!)
+	// until an actual USB bus reset occurs.
+	s.Go(func() with Guarded, Unsafe {
+		ledL := avr.LedL().IntoOutput()
+		ledL.Off()
+		for {
+			if !avr.UsbConfigured() {
+				ledL.Toggle()
+				_ = avr.UsbWaitConfiguredTimeout(250 * Millisecond)
+			} else {
+				ledL.On()
+				avr.UsbWaitReset()
 			}
-		})
+		}
+		ledL.Release()
+	})
 
-		// Fiber 2: Event-Driven Status LED Indicator (linear ownership of L / PC7).
-		// Blinks at 250ms while awaiting USB configuration (wakes immediately on SET_CONFIGURATION
-		// via FiberParkTimeout), then stays solid ON and parks completely (0 wakeups, 0% CPU!)
-		// until an actual USB bus reset occurs.
-		s.Go(func() with Guarded, Unsafe {
-			ledL := avr.LedL().IntoOutput()
-			ledL.Off()
-			for {
-				if !avr.UsbConfigured() {
-					ledL.Toggle()
-					_ = avr.UsbWaitConfiguredTimeout(250 * Millisecond)
-				} else {
-					ledL.On()
-					avr.UsbWaitReset()
-				}
-			}
-			ledL.Release()
-		})
+	// Fiber 3: WebHID Receiver -> Pure 8-bit Tetris AI -> Key Typer (linear ownership of RX/TX LEDs)
+	s.Go(func() with Guarded, Unsafe {
+		ledRX := avr.LedRX().IntoOutput()
+		ledTX := avr.LedTX().IntoOutput()
+		ledRX.Off()
+		ledTX.Off()
 
-		// Main Fiber (Slot 0): WebHID Receiver -> Pure 8-bit Tetris AI -> Key Typer
 		var bot BotAI
 		var lastSeq u8 = 0xFF
 		var movesDone u16 = 0
 
 		for {
-			FiberYield()
+			fiber.Yield()
 			if !avr.UsbPollRaw32() {
 				continue
 			}
@@ -431,9 +436,10 @@ func main(clock Clock) error with Guarded, Unsafe {
 			// 5. Send telemetry ACK back to Browser Eyes over EP3 IN
 			sendAck(seq, curKind, plan.Rot, plan.X, plan.Lines, movesDone, 0)
 		}
-	}
 
-	ledRX.Release()
-	ledTX.Release()
+		ledRX.Release()
+		ledTX.Release()
+	})
+
 	return nil
 }
