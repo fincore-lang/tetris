@@ -1,5 +1,5 @@
 // Native FinCore SPIR-V 1.3 shaders — compiled directly to SPIR-V bytecode by `finc`
-// with ZERO glslc / shaderc / external shader toolchain, and statically proven total (!Div).
+// with ZERO glslc / shaderc / external shader toolchain, and statically proven Layer-2 Total.
 package main
 
 import "std/gpu"
