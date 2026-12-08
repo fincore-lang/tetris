@@ -224,7 +224,7 @@ func runSelfTest(io Stdio) error {
 	return nil
 }
 
-func main(io Stdio, env Env, fs FS, clock Clock) error with Guarded, Unsafe {
+func main(io Stdio, env Env, fs FS, clock Clock, sys Syscall) error with Guarded, Unsafe {
 	cli := flag.New("finc-tetris")
 	fLevel := cli.Uint("level", 'l', 1, "starting level (1-15)")
 	fNoGhost := cli.Bool("no-ghost", 0, false, "disable ghost piece preview")
@@ -277,7 +277,7 @@ func main(io Stdio, env Env, fs FS, clock Clock) error with Guarded, Unsafe {
 		hotPollTick++
 		if hotPollTick >= 15 {
 			hotPollTick = 0
-			if patched, ok := hotWatch.Poll(env, fs); ok {
+			if patched, ok := hotWatch.Poll(sys, env, fs); ok {
 				nv := getVertSpv()
 				nf := getFragSpv()
 				rebuilt := false
