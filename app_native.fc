@@ -15,7 +15,7 @@ type renderCtx struct {
 	ren *vk.Renderer
 }
 
-func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Unsafe {
+func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with FFI {
 	c.ren.DrawRect(x, y, w, h, r, g, b, mode)
 }
 
@@ -71,7 +71,7 @@ func pollWindowEvents(
 	savedHigh *u64,
 	startLvl u32,
 	needResize *bool,
-) bool with Unsafe {
+) bool with FFI {
 	running := true
 	var ev window.Event
 	for step := u32(0); step < 64 && win.PollEvent(&ev); step++ {
@@ -224,7 +224,7 @@ func runSelfTest(io Stdio) error {
 	return nil
 }
 
-func main(io Stdio, env Env, fs FS, clock Clock, sys Syscall) error with Guarded, Unsafe {
+func main(io Stdio, env Env, fs FS, clock Clock, sys Syscall) error with Guarded, FFI {
 	cli := flag.New("finc-tetris")
 	fLevel := cli.Uint("level", 'l', 1, "starting level (1-15)")
 	fNoGhost := cli.Bool("no-ghost", 0, false, "disable ghost piece preview")

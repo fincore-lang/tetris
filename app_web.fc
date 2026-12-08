@@ -1,7 +1,7 @@
 // WebGPU + WebAssembly Browser Target (`finc build --target=web -o finc-tetris.html .`)
 // Runs the EXACT same `game/` SRS engine, `render.fc` HUD, and `shaders.fc` (compiled to
 // WebGPU WGSL by `finc`) directly in the browser with Keyboard + Gamepad + F2 live WGSL!
-package main on web with Stdio, Unsafe, Globals
+package main on web with Stdio, FFI, Globals
 
 import (
 	"github.com/fincore-lang/tetris/game"
@@ -9,7 +9,7 @@ import (
 	"std/ecs"
 )
 
-extern "fc_web_init" func webInit(w i32, h i32, titlePtr u64, titleLen usize) i32
+extern "fc_web_init" func webInit(w i32, h i32, title const []byte) i32
 extern "fc_web_begin_frame" func webBeginFrame(r f32, g f32, b f32)
 extern "fc_web_draw_quad" func webDrawQuad(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32)
 extern "fc_web_end_frame" func webEndFrame()
@@ -17,8 +17,8 @@ extern "fc_web_pixel_w" func webPixelW() i32
 extern "fc_web_pixel_h" func webPixelH() i32
 extern "fc_web_poll_event" func webPollEvent(outKind *u32, outKey *u32, outRep *u32) i32
 extern "fc_web_now_ns" func webNowNs() u64
-extern "fc_web_storage_get" func webStorageGet(kPtr u64, kLen usize, dstPtr u64, dstCap usize) usize
-extern "fc_web_storage_set" func webStorageSet(kPtr u64, kLen usize, vPtr u64, vLen usize)
+extern "fc_web_storage_get" func webStorageGet(key const []byte, dst []byte) usize
+extern "fc_web_storage_set" func webStorageSet(key const []byte, val const []byte)
 extern "fc_web_audio_sfx" func webAudioSfx(f0 f32, f1 f32, durMs f32, wave i32, vol f32)
 
 var (
@@ -32,10 +32,8 @@ var (
 	webViewH     f32
 )
 
-func playTetrisSfx(sp audio.SynthSpec) with Unsafe {
-	unsafe {
-		webAudioSfx(sp.FreqStart, sp.FreqEnd, sp.DurSec*f32(1000.0), i32(sp.Wave), sp.Volume)
-	}
+func playTetrisSfx(sp audio.SynthSpec) {
+	webAudioSfx(sp.FreqStart, sp.FreqEnd, sp.DurSec*f32(1000.0), i32(sp.Wave), sp.Volume)
 }
 
 type renderCtx struct {
@@ -43,22 +41,17 @@ type renderCtx struct {
 	h f32
 }
 
-func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with Unsafe {
+func (c *renderCtx) drawRect(x f32, y f32, w f32, h f32, r f32, g f32, b f32, mode f32) with FFI {
 	if c.w <= 0.0 || c.h <= 0.0 {
 		return
 	}
-	unsafe {
-		webDrawQuad(x/c.w, y/c.h, w/c.w, h/c.h, r, g, b, mode)
-	}
+	webDrawQuad(x/c.w, y/c.h, w/c.w, h/c.h, r, g, b, mode)
 }
 
-func loadWebHighScore() u64 with Unsafe {
+func loadWebHighScore() u64 {
 	key := const []byte("finc_tetris_high")
 	var buf [32]byte
-	var n usize = 0
-	unsafe {
-		n = webStorageGet(slicePtr(key), len(key), ptrAddr(&buf[0]), len(buf))
-	}
+	n := webStorageGet(key, buf[:])
 	if n == 0 {
 		return 0
 	}
@@ -72,16 +65,14 @@ func loadWebHighScore() u64 with Unsafe {
 	return val
 }
 
-func saveWebHighScore(score u64) with Unsafe {
+func saveWebHighScore(score u64) {
 	key := const []byte("finc_tetris_high")
 	var buf [32]byte
 	n := uintToAscii(score, buf[:])
-	unsafe {
-		webStorageSet(slicePtr(key), len(key), ptrAddr(&buf[0]), n)
-	}
+	webStorageSet(key, buf[:n])
 }
 
-func restartWebGame() with Unsafe {
+func restartWebGame() {
 	if webState.HighScore > webSavedHigh {
 		webSavedHigh = webState.HighScore
 		saveWebHighScore(webSavedHigh)
@@ -92,15 +83,12 @@ func restartWebGame() with Unsafe {
 	webPrevLevel = 1
 }
 
-func pollWebInput() with Unsafe {
+func pollWebInput() {
 	var kind u32 = 0
 	var key u32 = 0
 	var rep u32 = 0
 	for step := u32(0); step < 64; step++ {
-		var hasEv i32 = 0
-		unsafe {
-			hasEv = webPollEvent(&kind, &key, &rep)
-		}
+		hasEv := webPollEvent(&kind, &key, &rep)
 		if hasEv == 0 {
 			break
 		}
@@ -239,19 +227,17 @@ func pollWebInput() with Unsafe {
 	}
 }
 
-func WebInit() with Unsafe {
+func WebInit() {
 	title := const []byte("FinCore WebGPU Tetris")
-	unsafe {
-		_ = webInit(820, 760, slicePtr(title), len(title))
-		seed := webNowNs() ^ u64(0x9e3779b97f4a7c15)
-		webSavedHigh = loadWebHighScore()
-		webState = game.New(seed, 1, webSavedHigh)
-		webViewW = f32(webPixelW())
-		webViewH = f32(webPixelH())
-	}
+	_ = webInit(820, 760, title)
+	seed := webNowNs() ^ u64(0x9e3779b97f4a7c15)
+	webSavedHigh = loadWebHighScore()
+	webState = game.New(seed, 1, webSavedHigh)
+	webViewW = f32(webPixelW())
+	webViewH = f32(webPixelH())
 }
 
-func WebFrame(dtNs u64) with Unsafe {
+func WebFrame(dtNs u64) with FFI {
 	pollWebInput()
 	dt := dtNs
 	if dt > 100*Millisecond {
@@ -272,17 +258,15 @@ func WebFrame(dtNs u64) with Unsafe {
 		webSavedHigh = webState.HighScore
 		saveWebHighScore(webSavedHigh)
 	}
-	unsafe {
-		webViewW = f32(webPixelW())
-		webViewH = f32(webPixelH())
-		rctx := renderCtx{w: webViewW, h: webViewH}
-		webBeginFrame(0.045, 0.052, 0.085)
-		renderGame(&rctx, webViewW, webViewH, &webState, true)
-		webEndFrame()
-	}
+	webViewW = f32(webPixelW())
+	webViewH = f32(webPixelH())
+	rctx := renderCtx{w: webViewW, h: webViewH}
+	webBeginFrame(0.045, 0.052, 0.085)
+	renderGame(&rctx, webViewW, webViewH, &webState, true)
+	webEndFrame()
 }
 
-func main(io Stdio) error with Unsafe {
+func main(io Stdio) error {
 	WebInit()
 	_ = io.WriteStdout(const []byte("finc-tetris[web]: WebGPU + WASM initialized\n"))
 	return nil
