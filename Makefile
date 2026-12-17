@@ -1,6 +1,21 @@
 FINC ?= finc
+K1B  ?= ../fcodegen/x64/k1b
 
-.PHONY: deps build build-win build-web build-avr-bot live run test clean
+FMS_COMMON := ../fmir/ir/types.fms ../fcodegen/spirv/spirv.fms \
+	fms/effects.fms fms/game.fms fms/font.fms fms/render.fms fms/app.fms fms/vk.fms
+
+.PHONY: deps build build-win build-web build-avr-bot build-fms build-fms-linux build-fms-windows live run test clean
+
+build-fms: build-fms-linux build-fms-windows
+
+build-fms-linux:
+	mkdir -p bin
+	cat $(FMS_COMMON) ../fmir/std/linux/syscall.fms fms/platform_linux.fms | $(K1B) > bin/tetris-linux
+	chmod +x bin/tetris-linux
+
+build-fms-windows:
+	mkdir -p bin
+	(printf "; target: windows-x64-gui\n"; cat $(FMS_COMMON) fms/platform_windows.fms) | $(K1B) > bin/tetris-windows.exe
 
 deps:
 	$(FINC) get

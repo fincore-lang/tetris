@@ -5,3 +5,5 @@ shaders/*.spv
 
 finc-tetris.html
 *.fcpatch
+bin/
+.finc_tetris_score

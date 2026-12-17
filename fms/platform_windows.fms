@@ -1,0 +1,248 @@
+; target: windows-x64-gui
+; Windows platform handler for universal Tetris (Win32 + Vulkan).
+; Closes the exact same @win.Host, @gfx.Canvas, @clock.Mono, and @fs.Score
+; algebraic effects around @tetris.run!
+; Imports only kernel32.dll, user32.dll, and vulkan-1.dll (zero CRT).
+
+; --- Vulkan 1.1 externs (vulkan-1.dll) ---
+(extern @vk.CreateInstance           {:lib "vulkan-1.dll" :sym "vkCreateInstance"           :params [[ci u64] [alloc u64] [inst u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyInstance          {:lib "vulkan-1.dll" :sym "vkDestroyInstance"          :params [[inst u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateWin32SurfaceKHR    {:lib "vulkan-1.dll" :sym "vkCreateWin32SurfaceKHR"    :params [[inst u64] [ci u64] [alloc u64] [surf u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySurfaceKHR        {:lib "vulkan-1.dll" :sym "vkDestroySurfaceKHR"        :params [[inst u64] [surf u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.EnumeratePhysicalDevices {:lib "vulkan-1.dll" :sym "vkEnumeratePhysicalDevices" :params [[inst u64] [cnt u64] [devs u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateDevice             {:lib "vulkan-1.dll" :sym "vkCreateDevice"             :params [[phys u64] [ci u64] [alloc u64] [dev u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyDevice            {:lib "vulkan-1.dll" :sym "vkDestroyDevice"            :params [[dev u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.DeviceWaitIdle           {:lib "vulkan-1.dll" :sym "vkDeviceWaitIdle"           :params [[dev u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.GetDeviceQueue           {:lib "vulkan-1.dll" :sym "vkGetDeviceQueue"           :params [[dev u64] [fam u32] [idx u32] [q u64]] :effects [Unsafe]})
+(extern @vk.CreateSwapchainKHR       {:lib "vulkan-1.dll" :sym "vkCreateSwapchainKHR"       :params [[dev u64] [ci u64] [alloc u64] [sc u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySwapchainKHR      {:lib "vulkan-1.dll" :sym "vkDestroySwapchainKHR"      :params [[dev u64] [sc u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.GetSwapchainImagesKHR    {:lib "vulkan-1.dll" :sym "vkGetSwapchainImagesKHR"    :params [[dev u64] [sc u64] [cnt u64] [imgs u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateImageView          {:lib "vulkan-1.dll" :sym "vkCreateImageView"          :params [[dev u64] [ci u64] [alloc u64] [iv u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyImageView         {:lib "vulkan-1.dll" :sym "vkDestroyImageView"         :params [[dev u64] [iv u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateRenderPass         {:lib "vulkan-1.dll" :sym "vkCreateRenderPass"         :params [[dev u64] [ci u64] [alloc u64] [rp u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyRenderPass        {:lib "vulkan-1.dll" :sym "vkDestroyRenderPass"        :params [[dev u64] [rp u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateShaderModule       {:lib "vulkan-1.dll" :sym "vkCreateShaderModule"       :params [[dev u64] [ci u64] [alloc u64] [sm u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyShaderModule      {:lib "vulkan-1.dll" :sym "vkDestroyShaderModule"      :params [[dev u64] [sm u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreatePipelineLayout     {:lib "vulkan-1.dll" :sym "vkCreatePipelineLayout"     :params [[dev u64] [ci u64] [alloc u64] [pl u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyPipelineLayout    {:lib "vulkan-1.dll" :sym "vkDestroyPipelineLayout"    :params [[dev u64] [pl u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateGraphicsPipelines  {:lib "vulkan-1.dll" :sym "vkCreateGraphicsPipelines"  :params [[dev u64] [cache u64] [cnt u32] [ci u64] [alloc u64] [pipe u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyPipeline          {:lib "vulkan-1.dll" :sym "vkDestroyPipeline"          :params [[dev u64] [pipe u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateFramebuffer        {:lib "vulkan-1.dll" :sym "vkCreateFramebuffer"        :params [[dev u64] [ci u64] [alloc u64] [fb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyFramebuffer       {:lib "vulkan-1.dll" :sym "vkDestroyFramebuffer"       :params [[dev u64] [fb u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateCommandPool        {:lib "vulkan-1.dll" :sym "vkCreateCommandPool"        :params [[dev u64] [ci u64] [alloc u64] [cp u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyCommandPool       {:lib "vulkan-1.dll" :sym "vkDestroyCommandPool"       :params [[dev u64] [cp u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.AllocateCommandBuffers   {:lib "vulkan-1.dll" :sym "vkAllocateCommandBuffers"   :params [[dev u64] [ai u64] [cb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.ResetCommandBuffer       {:lib "vulkan-1.dll" :sym "vkResetCommandBuffer"       :params [[cb u64] [flags u32]] :ret i32 :effects [Unsafe]})
+(extern @vk.BeginCommandBuffer       {:lib "vulkan-1.dll" :sym "vkBeginCommandBuffer"       :params [[cb u64] [bi u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.EndCommandBuffer         {:lib "vulkan-1.dll" :sym "vkEndCommandBuffer"         :params [[cb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateSemaphore          {:lib "vulkan-1.dll" :sym "vkCreateSemaphore"          :params [[dev u64] [ci u64] [alloc u64] [sem u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySemaphore         {:lib "vulkan-1.dll" :sym "vkDestroySemaphore"         :params [[dev u64] [sem u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateFence              {:lib "vulkan-1.dll" :sym "vkCreateFence"              :params [[dev u64] [ci u64] [alloc u64] [f u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyFence             {:lib "vulkan-1.dll" :sym "vkDestroyFence"             :params [[dev u64] [f u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.WaitForFences            {:lib "vulkan-1.dll" :sym "vkWaitForFences"            :params [[dev u64] [cnt u32] [f u64] [all u32] [timeout u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.ResetFences              {:lib "vulkan-1.dll" :sym "vkResetFences"              :params [[dev u64] [cnt u32] [f u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.AcquireNextImageKHR      {:lib "vulkan-1.dll" :sym "vkAcquireNextImageKHR"      :params [[dev u64] [sc u64] [timeout u64] [sem u64] [fence u64] [idx u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CmdBeginRenderPass       {:lib "vulkan-1.dll" :sym "vkCmdBeginRenderPass"       :params [[cb u64] [bi u64] [contents u32]] :effects [Unsafe]})
+(extern @vk.CmdEndRenderPass         {:lib "vulkan-1.dll" :sym "vkCmdEndRenderPass"         :params [[cb u64]] :effects [Unsafe]})
+(extern @vk.CmdBindPipeline          {:lib "vulkan-1.dll" :sym "vkCmdBindPipeline"          :params [[cb u64] [bp u32] [pipe u64]] :effects [Unsafe]})
+(extern @vk.CmdSetViewport           {:lib "vulkan-1.dll" :sym "vkCmdSetViewport"           :params [[cb u64] [first u32] [cnt u32] [vp u64]] :effects [Unsafe]})
+(extern @vk.CmdSetScissor            {:lib "vulkan-1.dll" :sym "vkCmdSetScissor"            :params [[cb u64] [first u32] [cnt u32] [sc u64]] :effects [Unsafe]})
+(extern @vk.CmdPushConstants         {:lib "vulkan-1.dll" :sym "vkCmdPushConstants"         :params [[cb u64] [layout u64] [stages u32] [off u32] [sz u32] [vals u64]] :effects [Unsafe]})
+(extern @vk.CmdDraw                  {:lib "vulkan-1.dll" :sym "vkCmdDraw"                  :params [[cb u64] [vc u32] [ic u32] [fv u32] [fi u32]] :effects [Unsafe]})
+(extern @vk.QueueSubmit              {:lib "vulkan-1.dll" :sym "vkQueueSubmit"              :params [[q u64] [cnt u32] [sub u64] [fence u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.QueuePresentKHR          {:lib "vulkan-1.dll" :sym "vkQueuePresentKHR"          :params [[q u64] [pres u64]] :ret i32 :effects [Unsafe]})
+
+; --- Win32 kernel32.dll externs ---
+(extern @k32.GetModuleHandleA          {:lib "kernel32.dll" :sym "GetModuleHandleA"          :params [[name u64]] :ret u64 :effects [Unsafe]})
+(extern @k32.QueryPerformanceCounter   {:lib "kernel32.dll" :sym "QueryPerformanceCounter"   :params [[out u64]] :ret i32 :effects [Unsafe]})
+(extern @k32.QueryPerformanceFrequency {:lib "kernel32.dll" :sym "QueryPerformanceFrequency" :params [[out u64]] :ret i32 :effects [Unsafe]})
+(extern @k32.Sleep                     {:lib "kernel32.dll" :sym "Sleep"                     :params [[ms u32]] :effects [Unsafe]})
+(extern @k32.CreateFileA               {:lib "kernel32.dll" :sym "CreateFileA"               :params [[name (ptr u8)] [access u32] [share u32] [sec u64] [disp u32] [flags u32] [tmpl u64]] :ret u64 :effects [Unsafe]})
+(extern @k32.ReadFile                  {:lib "kernel32.dll" :sym "ReadFile"                  :params [[h u64] [buf (ptr u8)] [n u32] [read u64] [ov u64]] :ret i32 :effects [State Unsafe]})
+(extern @k32.WriteFile                 {:lib "kernel32.dll" :sym "WriteFile"                 :params [[h u64] [buf (ptr u8)] [n u32] [written u64] [ov u64]] :ret i32 :effects [State Unsafe]})
+(extern @k32.CloseHandle               {:lib "kernel32.dll" :sym "CloseHandle"               :params [[h u64]] :ret i32 :effects [Unsafe]})
+
+; --- Win32 user32.dll externs ---
+(extern @u32.RegisterClassExA  {:lib "user32.dll" :sym "RegisterClassExA"  :params [[wc u64]] :ret u16 :effects [Unsafe]})
+(extern @u32.CreateWindowExA   {:lib "user32.dll" :sym "CreateWindowExA"   :params [[ex u32] [cls (ptr u8)] [title (ptr u8)] [style u32] [x i32] [y i32] [w i32] [h i32] [parent u64] [menu u64] [inst u64] [param u64]] :ret u64 :effects [Unsafe]})
+(extern @u32.ShowWindow        {:lib "user32.dll" :sym "ShowWindow"        :params [[hwnd u64] [cmd i32]] :ret i32 :effects [Unsafe]})
+(extern @u32.PeekMessageA      {:lib "user32.dll" :sym "PeekMessageA"      :params [[msg u64] [hwnd u64] [min u32] [max u32] [rem u32]] :ret i32 :effects [Unsafe]})
+(extern @u32.TranslateMessage  {:lib "user32.dll" :sym "TranslateMessage"  :params [[msg u64]] :ret i32 :effects [Unsafe]})
+(extern @u32.DispatchMessageA  {:lib "user32.dll" :sym "DispatchMessageA"  :params [[msg u64]] :ret i64 :effects [Unsafe]})
+(extern @u32.DefWindowProcA    {:lib "user32.dll" :sym "DefWindowProcA"    :params [[hwnd u64] [msg u32] [wp u64] [lp i64]] :ret i64 :effects [Unsafe]})
+(extern @u32.PostQuitMessage   {:lib "user32.dll" :sym "PostQuitMessage"   :params [[code i32]] :effects [Unsafe]})
+
+(func @vk.platformSurfaceExtName {:ret (ptr u8)}
+  (ret (cstr "VK_KHR_win32_surface")))
+
+(func @vk.createPlatformSurface {:params [[inst u64] [hInst u64] [hwnd u64] [outSurf (ptr u64)]] :ret i32 :effects [Alloc State Unsafe]}
+  (let ci (slice u8) (new_slice 40 40))
+  (call @vk.zeroBuf ci 40)
+  (call @vk.putU32 ci 0 1000009000) ; VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR
+  (call @vk.putU64 ci 24 hInst)
+  (call @vk.putU64 ci 32 hwnd)
+  (ret (call @vk.CreateWin32SurfaceKHR inst (call @vk.bufPtr ci) 0 (unsafe_addr outSurf))))
+
+(func @win.wndProc {:params [[hwnd u64] [msg u32] [wp u64] [lp i64]] :ret i64 :effects [Unsafe]}
+  ; WM_DESTROY = 2, WM_CLOSE = 16
+  (if (or (= msg 2) (= msg 16)) (do
+    (call @u32.PostQuitMessage 0)
+    (ret 0)))
+  (ret (call @u32.DefWindowProcA hwnd msg wp lp)))
+
+; Translate Win32 virtual key codes (WM_KEYDOWN wParam) to universal @tetris.Ev*
+(func @win.mapVkKey {:params [[vk u64]] :ret u32}
+  (if (or (= vk 37) (= vk 65)) (do (ret @tetris.EvLeft)))      ; VK_LEFT / 'A'
+  (if (or (= vk 39) (= vk 68)) (do (ret @tetris.EvRight)))     ; VK_RIGHT / 'D'
+  (if (or (= vk 40) (= vk 83)) (do (ret @tetris.EvSoftDrop)))  ; VK_DOWN / 'S'
+  (if (= vk 32)                (do (ret @tetris.EvHardDrop)))  ; VK_SPACE
+  (if (or (= vk 38) (= vk 87) (= vk 88)) (do (ret @tetris.EvRotateCW)))  ; VK_UP / 'W' / 'X'
+  (if (= vk 90)                (do (ret @tetris.EvRotateCCW))) ; 'Z'
+  (if (= vk 67)                (do (ret @tetris.EvHold)))      ; 'C'
+  (if (= vk 80)                (do (ret @tetris.EvPause)))     ; 'P'
+  (if (= vk 82)                (do (ret @tetris.EvRestart)))   ; 'R'
+  (if (= vk 27)                (do (ret @tetris.EvQuit)))      ; VK_ESCAPE
+  (ret @tetris.EvNone))
+
+(func @win.loadScore {:ret u64 :effects [Alloc State Unsafe]}
+  ; GENERIC_READ = 2147483648, OPEN_EXISTING = 3
+  (let h u64 (call @k32.CreateFileA (cstr ".finc_tetris_score") 2147483648 1 0 3 128 0))
+  (let inv u64 (sub.wrap 0 1))
+  (if (= h inv) (do (ret 0)))
+  (let buf (slice u8) (new_slice 32 32))
+  (let gotP (ptr u32) (new))
+  (let _ i32 (call @k32.ReadFile h (addr buf [0]) 32 (unsafe_addr gotP) 0))
+  (let _ i32 (call @k32.CloseHandle h))
+  (let n usize (convert.wrap (load gotP)))
+  (let val u64
+    (loop [[i usize 0] [acc u64 0]]
+      (if (>= i n) (do (break acc)))
+      (let ch u8 (load (addr buf [i])))
+      (if (or (< ch 48) (> ch 57)) (do (break acc)))
+      (let d u64 (convert.wrap (sub.wrap ch 48)))
+      (next (add.wrap i 1) (add.wrap (mul.wrap acc 10) d))))
+  (ret val))
+
+(func @win.saveScore {:params [[score u64]] :effects [Alloc State Unsafe]}
+  ; GENERIC_WRITE = 1073741824, CREATE_ALWAYS = 2
+  (let h u64 (call @k32.CreateFileA (cstr ".finc_tetris_score") 1073741824 0 0 2 128 0))
+  (let inv u64 (sub.wrap 0 1))
+  (if (= h inv) (do (ret)))
+  (let buf (slice u8) (new_slice 32 32))
+  (let rev (slice u8) (new_slice 32 32))
+  (let n usize
+    (if (= score 0)
+      (do (store (addr buf [0]) 48) (yield 1))
+      (do
+        (let cnt usize
+          (loop [[v u64 score] [k usize 0]]
+            (if (or (= v 0) (>= k 24)) (do (break k)))
+            (store (addr rev [k]) (add.wrap 48 (convert.wrap (rem v 10))))
+            (next (div v 10) (add.wrap k 1))))
+        (loop [[i usize 0]]
+          (if (>= i cnt) (do (break)))
+          (store (addr buf [i]) (load (addr rev [(sub.wrap (sub.wrap cnt 1) i)])))
+          (next (add.wrap i 1)))
+        (yield cnt))))
+  (store (addr buf [n]) 10)
+  (let wrP (ptr u32) (new))
+  (let _ i32 (call @k32.WriteFile h (addr buf [0]) (convert.wrap (add.wrap n 1)) (unsafe_addr wrP) 0))
+  (let _ i32 (call @k32.CloseHandle h))
+  (ret))
+
+(type @win.HostState (struct [Closing bool] [QpcFreq u64]))
+
+(func @main {:ret u8 :effects [Alloc State Unsafe]}
+  (let hInst u64 (call @k32.GetModuleHandleA 0))
+  (let clsName (ptr u8) (cstr "FinCoreTetrisWin"))
+
+  ; WNDCLASSEXA (80 bytes on x64)
+  (let wc (slice u8) (new_slice 80 80))
+  (call @vk.zeroBuf wc 80)
+  (call @vk.putU32 wc 0 80)  ; cbSize
+  (call @vk.putU32 wc 4 35)  ; CS_HREDRAW | CS_VREDRAW | CS_OWNDC
+  (call @vk.putU64 wc 8 (func_addr @win.wndProc))
+  (call @vk.putU64 wc 24 hInst)
+  (call @vk.putU64 wc 56 (unsafe_addr clsName))
+  (let _ u16 (call @u32.RegisterClassExA (call @vk.bufPtr wc)))
+
+  ; WS_OVERLAPPEDWINDOW | WS_VISIBLE = 282001408
+  (let hwnd u64 (call @u32.CreateWindowExA 0 clsName (cstr "FinCore Tetris") 282001408 100 100 816 639 0 0 hInst 0))
+  (if (= hwnd 0) (do (ret 1)))
+  (let _ i32 (call @u32.ShowWindow hwnd 5))
+
+  (let vk (ptr @vk.Ctx) (new))
+  (let vkOk bool (call @vk.init vk hInst hwnd 800 600))
+  (if (not vkOk) (do (ret 0)))
+
+  (let freqP (ptr u64) (new))
+  (let _ i32 (call @k32.QueryPerformanceFrequency (unsafe_addr freqP)))
+  (let freq0 u64 (load freqP))
+  (let freq u64 (if (= freq0 0) (do (yield 10000000)) (do (yield freq0))))
+
+  (let host (ptr @win.HostState) (new))
+  (store (addr host .Closing) false)
+  (store (addr host .QpcFreq) freq)
+  (let msgBuf (slice u8) (new_slice 48 48))
+
+  (let rc u8
+    (handle
+      (handle
+        (handle
+          (handle
+            (call @tetris.run)
+            [@win.Host
+              (op poll_event [] k
+                (let hasMsg i32 (call @u32.PeekMessageA (call @vk.bufPtr msgBuf) 0 0 0 1))
+                (let ev u32
+                  (if (= hasMsg 0)
+                    (do (yield @tetris.EvNone))
+                    (do
+                      (let _ i32 (call @u32.TranslateMessage (call @vk.bufPtr msgBuf)))
+                      (let _ i64 (call @u32.DispatchMessageA (call @vk.bufPtr msgBuf)))
+                      (let msgId u32 (load (unsafe_ptr (add.wrap (call @vk.bufPtr msgBuf) 8))))
+                      (if (= msgId 18)
+                        (do
+                          (store (addr host .Closing) true)
+                          (yield @tetris.EvQuit))
+                        (do
+                          (if (= msgId 256)
+                            (do
+                              (let wp u64 (load (unsafe_ptr (add.wrap (call @vk.bufPtr msgBuf) 16))))
+                              (yield (call @win.mapVkKey wp)))
+                            (do (yield @tetris.EvNone))))))))
+                (resume k ev))
+              (op should_close [] k
+                (resume k (load (addr host .Closing))))])
+          [@gfx.Canvas
+            (op begin_frame [] k
+              (call @vk.beginFrame vk)
+              (resume k))
+            (op draw_rect [x y w h rgba] k
+              (call @vk.drawRect vk x y w h rgba)
+              (resume k))
+            (op end_frame [] k
+              (call @vk.endFrame vk)
+              (resume k))])
+        [@clock.Mono
+          (op now_ns [] k
+            (let cntP (ptr u64) (new))
+            (let _ i32 (call @k32.QueryPerformanceCounter (unsafe_addr cntP)))
+            (let cnt u64 (load cntP))
+            (let f u64 (load (addr host .QpcFreq)))
+            (let sec u64 (div cnt f))
+            (let remTicks u64 (rem cnt f))
+            (let ns u64 (add.wrap (mul.wrap sec 1000000000) (div (mul.wrap remTicks 1000000000) f)))
+            (resume k ns))
+          (op sleep_ms [ms] k
+            (call @k32.Sleep (convert.wrap ms))
+            (resume k))])
+      [@fs.Score
+        (op load_best [] k
+          (resume k (call @win.loadScore)))
+        (op save_best [score] k
+          (call @win.saveScore score)
+          (resume k))]))
+
+  (call @vk.destroy vk)
+  (ret rc))

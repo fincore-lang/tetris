@@ -1,0 +1,219 @@
+; Linux platform handler for universal Tetris (XCB + Vulkan + Linux syscalls).
+; Closes @win.Host, @gfx.Canvas, @clock.Mono, and @fs.Score around @tetris.run.
+; Zero C runtime / libc required: uses libxcb.so.1, libvulkan.so.1, and direct Linux syscalls.
+
+; --- Vulkan 1.1 externs (libvulkan.so.1) ---
+(extern @vk.CreateInstance           {:lib "libvulkan.so.1" :sym "vkCreateInstance"           :params [[ci u64] [alloc u64] [inst u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyInstance          {:lib "libvulkan.so.1" :sym "vkDestroyInstance"          :params [[inst u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateXcbSurfaceKHR      {:lib "libvulkan.so.1" :sym "vkCreateXcbSurfaceKHR"      :params [[inst u64] [ci u64] [alloc u64] [surf u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySurfaceKHR        {:lib "libvulkan.so.1" :sym "vkDestroySurfaceKHR"        :params [[inst u64] [surf u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.EnumeratePhysicalDevices {:lib "libvulkan.so.1" :sym "vkEnumeratePhysicalDevices" :params [[inst u64] [cnt u64] [devs u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateDevice             {:lib "libvulkan.so.1" :sym "vkCreateDevice"             :params [[phys u64] [ci u64] [alloc u64] [dev u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyDevice            {:lib "libvulkan.so.1" :sym "vkDestroyDevice"            :params [[dev u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.DeviceWaitIdle           {:lib "libvulkan.so.1" :sym "vkDeviceWaitIdle"           :params [[dev u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.GetDeviceQueue           {:lib "libvulkan.so.1" :sym "vkGetDeviceQueue"           :params [[dev u64] [fam u32] [idx u32] [q u64]] :effects [Unsafe]})
+(extern @vk.CreateSwapchainKHR       {:lib "libvulkan.so.1" :sym "vkCreateSwapchainKHR"       :params [[dev u64] [ci u64] [alloc u64] [sc u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySwapchainKHR      {:lib "libvulkan.so.1" :sym "vkDestroySwapchainKHR"      :params [[dev u64] [sc u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.GetSwapchainImagesKHR    {:lib "libvulkan.so.1" :sym "vkGetSwapchainImagesKHR"    :params [[dev u64] [sc u64] [cnt u64] [imgs u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateImageView          {:lib "libvulkan.so.1" :sym "vkCreateImageView"          :params [[dev u64] [ci u64] [alloc u64] [iv u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyImageView         {:lib "libvulkan.so.1" :sym "vkDestroyImageView"         :params [[dev u64] [iv u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateRenderPass         {:lib "libvulkan.so.1" :sym "vkCreateRenderPass"         :params [[dev u64] [ci u64] [alloc u64] [rp u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyRenderPass        {:lib "libvulkan.so.1" :sym "vkDestroyRenderPass"        :params [[dev u64] [rp u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateShaderModule       {:lib "libvulkan.so.1" :sym "vkCreateShaderModule"       :params [[dev u64] [ci u64] [alloc u64] [sm u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyShaderModule      {:lib "libvulkan.so.1" :sym "vkDestroyShaderModule"      :params [[dev u64] [sm u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreatePipelineLayout     {:lib "libvulkan.so.1" :sym "vkCreatePipelineLayout"     :params [[dev u64] [ci u64] [alloc u64] [pl u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyPipelineLayout    {:lib "libvulkan.so.1" :sym "vkDestroyPipelineLayout"    :params [[dev u64] [pl u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateGraphicsPipelines  {:lib "libvulkan.so.1" :sym "vkCreateGraphicsPipelines"  :params [[dev u64] [cache u64] [cnt u32] [ci u64] [alloc u64] [pipe u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyPipeline          {:lib "libvulkan.so.1" :sym "vkDestroyPipeline"          :params [[dev u64] [pipe u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateFramebuffer        {:lib "libvulkan.so.1" :sym "vkCreateFramebuffer"        :params [[dev u64] [ci u64] [alloc u64] [fb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyFramebuffer       {:lib "libvulkan.so.1" :sym "vkDestroyFramebuffer"       :params [[dev u64] [fb u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateCommandPool        {:lib "libvulkan.so.1" :sym "vkCreateCommandPool"        :params [[dev u64] [ci u64] [alloc u64] [cp u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyCommandPool       {:lib "libvulkan.so.1" :sym "vkDestroyCommandPool"       :params [[dev u64] [cp u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.AllocateCommandBuffers   {:lib "libvulkan.so.1" :sym "vkAllocateCommandBuffers"   :params [[dev u64] [ai u64] [cb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.ResetCommandBuffer       {:lib "libvulkan.so.1" :sym "vkResetCommandBuffer"       :params [[cb u64] [flags u32]] :ret i32 :effects [Unsafe]})
+(extern @vk.BeginCommandBuffer       {:lib "libvulkan.so.1" :sym "vkBeginCommandBuffer"       :params [[cb u64] [bi u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.EndCommandBuffer         {:lib "libvulkan.so.1" :sym "vkEndCommandBuffer"         :params [[cb u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CreateSemaphore          {:lib "libvulkan.so.1" :sym "vkCreateSemaphore"          :params [[dev u64] [ci u64] [alloc u64] [sem u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroySemaphore         {:lib "libvulkan.so.1" :sym "vkDestroySemaphore"         :params [[dev u64] [sem u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.CreateFence              {:lib "libvulkan.so.1" :sym "vkCreateFence"              :params [[dev u64] [ci u64] [alloc u64] [f u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.DestroyFence             {:lib "libvulkan.so.1" :sym "vkDestroyFence"             :params [[dev u64] [f u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.WaitForFences            {:lib "libvulkan.so.1" :sym "vkWaitForFences"            :params [[dev u64] [cnt u32] [f u64] [all u32] [timeout u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.ResetFences              {:lib "libvulkan.so.1" :sym "vkResetFences"              :params [[dev u64] [cnt u32] [f u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.AcquireNextImageKHR      {:lib "libvulkan.so.1" :sym "vkAcquireNextImageKHR"      :params [[dev u64] [sc u64] [timeout u64] [sem u64] [fence u64] [idx u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.CmdBeginRenderPass       {:lib "libvulkan.so.1" :sym "vkCmdBeginRenderPass"       :params [[cb u64] [bi u64] [contents u32]] :effects [Unsafe]})
+(extern @vk.CmdEndRenderPass         {:lib "libvulkan.so.1" :sym "vkCmdEndRenderPass"         :params [[cb u64]] :effects [Unsafe]})
+(extern @vk.CmdBindPipeline          {:lib "libvulkan.so.1" :sym "vkCmdBindPipeline"          :params [[cb u64] [bp u32] [pipe u64]] :effects [Unsafe]})
+(extern @vk.CmdSetViewport           {:lib "libvulkan.so.1" :sym "vkCmdSetViewport"           :params [[cb u64] [first u32] [cnt u32] [vp u64]] :effects [Unsafe]})
+(extern @vk.CmdSetScissor            {:lib "libvulkan.so.1" :sym "vkCmdSetScissor"            :params [[cb u64] [first u32] [cnt u32] [sc u64]] :effects [Unsafe]})
+(extern @vk.CmdPushConstants         {:lib "libvulkan.so.1" :sym "vkCmdPushConstants"         :params [[cb u64] [layout u64] [stages u32] [off u32] [sz u32] [vals u64]] :effects [Unsafe]})
+(extern @vk.CmdDraw                  {:lib "libvulkan.so.1" :sym "vkCmdDraw"                  :params [[cb u64] [vc u32] [ic u32] [fv u32] [fi u32]] :effects [Unsafe]})
+(extern @vk.QueueSubmit              {:lib "libvulkan.so.1" :sym "vkQueueSubmit"              :params [[q u64] [cnt u32] [sub u64] [fence u64]] :ret i32 :effects [Unsafe]})
+(extern @vk.QueuePresentKHR          {:lib "libvulkan.so.1" :sym "vkQueuePresentKHR"          :params [[q u64] [pres u64]] :ret i32 :effects [Unsafe]})
+
+; --- XCB externs (libxcb.so.1) ---
+(extern @xcb.connect              {:lib "libxcb.so.1" :sym "xcb_connect"              :params [[disp u64] [screen u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.connection_has_error {:lib "libxcb.so.1" :sym "xcb_connection_has_error" :params [[conn u64]] :ret i32 :effects [Unsafe]})
+(extern @xcb.get_setup            {:lib "libxcb.so.1" :sym "xcb_get_setup"            :params [[conn u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.setup_roots_iterator {:lib "libxcb.so.1" :sym "xcb_setup_roots_iterator" :params [[setup u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.generate_id          {:lib "libxcb.so.1" :sym "xcb_generate_id"          :params [[conn u64]] :ret u32 :effects [Unsafe]})
+(extern @xcb.create_window        {:lib "libxcb.so.1" :sym "xcb_create_window"        :params [[conn u64] [depth u8] [wid u32] [parent u32] [x i16] [y i16] [w u16] [h u16] [bw u16] [cls u16] [vis u32] [mask u32] [vals u64]] :ret u32 :effects [Unsafe]})
+(extern @xcb.map_window           {:lib "libxcb.so.1" :sym "xcb_map_window"           :params [[conn u64] [wid u32]] :ret u32 :effects [Unsafe]})
+(extern @xcb.flush                {:lib "libxcb.so.1" :sym "xcb_flush"                :params [[conn u64]] :ret i32 :effects [Unsafe]})
+(extern @xcb.poll_for_event       {:lib "libxcb.so.1" :sym "xcb_poll_for_event"       :params [[conn u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.disconnect           {:lib "libxcb.so.1" :sym "xcb_disconnect"           :params [[conn u64]] :effects [Unsafe]})
+
+(func @vk.platformSurfaceExtName {:ret (ptr u8)}
+  (ret (cstr "VK_KHR_xcb_surface")))
+
+(func @vk.createPlatformSurface {:params [[inst u64] [conn u64] [win u64] [outSurf (ptr u64)]] :ret i32 :effects [Alloc State Unsafe]}
+  (let ci (slice u8) (new_slice 40 40))
+  (call @vk.zeroBuf ci 40)
+  (call @vk.putU32 ci 0 1000005000) ; VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR
+  (call @vk.putU64 ci 24 conn)
+  (call @vk.putU32 ci 32 (convert.wrap win))
+  (ret (call @vk.CreateXcbSurfaceKHR inst (call @vk.bufPtr ci) 0 (unsafe_addr outSurf))))
+
+; Translate X11 evdev keycodes (KeyPress detail byte) to universal @tetris.Ev*
+(func @linux.mapXcbKey {:params [[kc u8]] :ret u32}
+  (if (or (= kc 113) (= kc 38)) (do (ret @tetris.EvLeft)))      ; Left / A
+  (if (or (= kc 114) (= kc 40)) (do (ret @tetris.EvRight)))     ; Right / D
+  (if (or (= kc 116) (= kc 39)) (do (ret @tetris.EvSoftDrop)))  ; Down / S
+  (if (= kc 65)                 (do (ret @tetris.EvHardDrop)))  ; Space
+  (if (or (= kc 111) (= kc 25) (= kc 53)) (do (ret @tetris.EvRotateCW)))  ; Up / W / X
+  (if (= kc 52)                 (do (ret @tetris.EvRotateCCW))) ; Z
+  (if (= kc 54)                 (do (ret @tetris.EvHold)))      ; C
+  (if (= kc 33)                 (do (ret @tetris.EvPause)))     ; P
+  (if (= kc 27)                 (do (ret @tetris.EvRestart)))   ; R
+  (if (= kc 9)                  (do (ret @tetris.EvQuit)))      ; Escape
+  (ret @tetris.EvNone))
+
+(func @linux.loadScore {:ret u64 :effects [Alloc State Unsafe]}
+  (let fd i64 (call @linux.openat @linux.AT_FDCWD (cstr ".finc_tetris_score") 0 0))
+  (if (< fd 0) (do (ret 0)))
+  (let buf (slice u8) (new_slice 32 32))
+  (let n i64 (call @linux.read (convert.wrap fd) (addr buf [0]) 32))
+  (let _ i64 (call @linux.close (convert.wrap fd)))
+  (if (<= n 0) (do (ret 0)))
+  (let un usize (convert.wrap n))
+  (let val u64
+    (loop [[i usize 0] [acc u64 0]]
+      (if (>= i un) (do (break acc)))
+      (let ch u8 (load (addr buf [i])))
+      (if (or (< ch 48) (> ch 57)) (do (break acc)))
+      (let d u64 (convert.wrap (sub.wrap ch 48)))
+      (next (add.wrap i 1) (add.wrap (mul.wrap acc 10) d))))
+  (ret val))
+
+(func @linux.saveScore {:params [[score u64]] :effects [Alloc State Unsafe]}
+  ; O_WRONLY | O_CREAT | O_TRUNC = 1 | 64 | 512 = 577, mode 0644 = 420
+  (let fd i64 (call @linux.openat @linux.AT_FDCWD (cstr ".finc_tetris_score") 577 420))
+  (if (< fd 0) (do (ret)))
+  (let buf (slice u8) (new_slice 32 32))
+  (let rev (slice u8) (new_slice 32 32))
+  (let n usize
+    (if (= score 0)
+      (do (store (addr buf [0]) 48) (yield 1))
+      (do
+        (let cnt usize
+          (loop [[v u64 score] [k usize 0]]
+            (if (or (= v 0) (>= k 24)) (do (break k)))
+            (store (addr rev [k]) (add.wrap 48 (convert.wrap (rem v 10))))
+            (next (div v 10) (add.wrap k 1))))
+        (loop [[i usize 0]]
+          (if (>= i cnt) (do (break)))
+          (store (addr buf [i]) (load (addr rev [(sub.wrap (sub.wrap cnt 1) i)])))
+          (next (add.wrap i 1)))
+        (yield cnt))))
+  (store (addr buf [n]) 10)
+  (let _ i64 (call @linux.write (convert.wrap fd) (addr buf [0]) (convert.wrap (add.wrap n 1))))
+  (let _ i64 (call @linux.close (convert.wrap fd)))
+  (ret))
+
+(type @linux.HostState (struct [Conn u64] [Closing bool]))
+
+(func @main {:ret u8 :effects [Alloc State Unsafe]}
+  (let conn u64 (call @xcb.connect 0 0))
+  (if (= conn 0) (do (ret 0)))
+  (if (!= (call @xcb.connection_has_error conn) 0) (do
+    (call @xcb.disconnect conn)
+    (ret 0)))
+
+  (let setup u64 (call @xcb.get_setup conn))
+  (let screen u64 (call @xcb.setup_roots_iterator setup))
+  (let rootWin u32 (load (unsafe_ptr screen)))
+  (let rootVis u32 (load (unsafe_ptr (add.wrap screen 32))))
+  (let wid u32 (call @xcb.generate_id conn))
+
+  ; Event mask: KeyPress (1) | Exposure (32768) = 32769
+  (let vals (ptr u32) (new))
+  (store vals 32769)
+  (let _ u32 (call @xcb.create_window conn 0 wid rootWin 0 0 800 600 0 1 rootVis 2048 (unsafe_addr vals)))
+  (let _ u32 (call @xcb.map_window conn wid))
+  (let _ i32 (call @xcb.flush conn))
+
+  (let vk (ptr @vk.Ctx) (new))
+  (let vkOk bool (call @vk.init vk conn (convert.wrap wid) 800 600))
+  (if (not vkOk) (do
+    (call @xcb.disconnect conn)
+    (ret 0)))
+
+  (let host (ptr @linux.HostState) (new))
+  (store (addr host .Conn) conn)
+  (store (addr host .Closing) false)
+
+  (let rc u8
+    (handle
+      (handle
+        (handle
+          (handle
+            (call @tetris.run)
+            [@win.Host
+              (op poll_event [] k
+                (let evPtr u64 (call @xcb.poll_for_event (load (addr host .Conn))))
+                (let ev u32
+                  (if (= evPtr 0)
+                    (do (yield @tetris.EvNone))
+                    (do
+                      (let resp u8 (bit_and (load (unsafe_ptr evPtr)) 127))
+                      (if (= resp 2)
+                        (do
+                          (let detail u8 (load (unsafe_ptr (add.wrap evPtr 1))))
+                          (yield (call @linux.mapXcbKey detail)))
+                        (do (yield @tetris.EvNone))))))
+                (resume k ev))
+              (op should_close [] k
+                (resume k (load (addr host .Closing))))])
+          [@gfx.Canvas
+            (op begin_frame [] k
+              (call @vk.beginFrame vk)
+              (resume k))
+            (op draw_rect [x y w h rgba] k
+              (call @vk.drawRect vk x y w h rgba)
+              (resume k))
+            (op end_frame [] k
+              (call @vk.endFrame vk)
+              (resume k))])
+        [@clock.Mono
+          (op now_ns [] k
+            (let ts (ptr @linux.Timespec) (new))
+            (let _ i64 (call @linux.clock_gettime @linux.CLOCK_MONOTONIC ts))
+            (let sec u64 (convert.wrap (load (addr ts .Sec))))
+            (let nsec u64 (convert.wrap (load (addr ts .Nsec))))
+            (resume k (add.wrap (mul.wrap sec 1000000000) nsec)))
+          (op sleep_ms [ms] k
+            (let req (ptr @linux.Timespec) (new))
+            (let rem (ptr @linux.Timespec) (new))
+            (store (addr req .Sec) (convert.wrap (div ms 1000)))
+            (store (addr req .Nsec) (convert.wrap (mul.wrap (rem ms 1000) 1000000)))
+            (let _ i64 (call @linux.nanosleep req rem))
+            (resume k))])
+      [@fs.Score
+        (op load_best [] k
+          (resume k (call @linux.loadScore)))
+        (op save_best [score] k
+          (call @linux.saveScore score)
+          (resume k))]))
+
+  (call @vk.destroy vk)
+  (call @xcb.disconnect conn)
+  (ret rc))
