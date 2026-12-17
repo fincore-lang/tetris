@@ -9,6 +9,7 @@
 (extern @vk.DestroyInstance          {:lib "vulkan-1.dll" :sym "vkDestroyInstance"          :params [[inst u64] [alloc u64]] :effects [Unsafe]})
 (extern @vk.CreateWin32SurfaceKHR    {:lib "vulkan-1.dll" :sym "vkCreateWin32SurfaceKHR"    :params [[inst u64] [ci u64] [alloc u64] [surf u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.DestroySurfaceKHR        {:lib "vulkan-1.dll" :sym "vkDestroySurfaceKHR"        :params [[inst u64] [surf u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.GetPhysicalDeviceSurfaceCapabilitiesKHR {:lib "vulkan-1.dll" :sym "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" :params [[phys u64] [surf u64] [caps u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.EnumeratePhysicalDevices {:lib "vulkan-1.dll" :sym "vkEnumeratePhysicalDevices" :params [[inst u64] [cnt u64] [devs u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.CreateDevice             {:lib "vulkan-1.dll" :sym "vkCreateDevice"             :params [[phys u64] [ci u64] [alloc u64] [dev u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.DestroyDevice            {:lib "vulkan-1.dll" :sym "vkDestroyDevice"            :params [[dev u64] [alloc u64]] :effects [Unsafe]})
@@ -210,14 +211,22 @@
                             (do
                               (let wp u64 (load (unsafe_ptr (add.wrap (call @vk.bufPtr msgBuf) 16))))
                               (yield (call @win.mapVkKey wp)))
-                            (do (yield @tetris.EvNone))))))))
+                            (do
+                              (if (= msgId 5) (do
+                                (store (addr vk .NeedsResize) true)))
+                              (yield @tetris.EvNone))))))))
                 (resume k ev))
               (op should_close [] k
-                (resume k (load (addr host .Closing))))])
+                (let closed bool (or (load (addr host .Closing)) (load (addr vk .SurfaceLost))))
+                (resume k closed))])
           [@gfx.Canvas
             (op begin_frame [] k
               (call @vk.beginFrame vk)
               (resume k))
+            (op width [] k
+              (resume k (call @tetris.f32i (convert.wrap (load (addr vk .Width))))))
+            (op height [] k
+              (resume k (call @tetris.f32i (convert.wrap (load (addr vk .Height))))))
             (op draw_rect [x y w h rgba] k
               (call @vk.drawRect vk x y w h rgba)
               (resume k))

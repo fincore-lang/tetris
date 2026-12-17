@@ -24,12 +24,17 @@
   [InFlightFence u64]
   [Width         u32]
   [Height        u32]
+  [ReqW          u32]
+  [ReqH          u32]
   [ImgCount      u32]
   [CurImgIdx     u32]
   [Images        (array u64 8)]
   [ImageViews    (array u64 8)]
   [Framebuffers  (array u64 8)]
-  [Ready         bool]))
+  [Ready         bool]
+  [InFrame       bool]
+  [NeedsResize   bool]
+  [SurfaceLost   bool]))
 
 ; Little-endian struct packing helpers for Vulkan C ABI structs
 (func @vk.zeroBuf {:params [[buf (slice u8)] [n usize]] :effects [State]}
@@ -46,6 +51,13 @@
   (store (addr buf [(add.wrap off 3)]) (convert.wrap (shr v 24)))
   (ret))
 
+(func @vk.getU32 {:params [[buf (slice u8)] [off usize]] :ret u32 :effects [State]}
+  (let b0 u32 (convert.wrap (load (addr buf [off]))))
+  (let b1 u32 (convert.wrap (load (addr buf [(add.wrap off 1)]))))
+  (let b2 u32 (convert.wrap (load (addr buf [(add.wrap off 2)]))))
+  (let b3 u32 (convert.wrap (load (addr buf [(add.wrap off 3)]))))
+  (ret (bit_or b0 (bit_or (shl b1 8) (bit_or (shl b2 16) (shl b3 24))))))
+
 (func @vk.putU64 {:params [[buf (slice u8)] [off usize] [v u64]] :effects [State]}
   (call @vk.putU32 buf off (convert.wrap v))
   (call @vk.putU32 buf (add.wrap off 4) (convert.wrap (shr v 32)))
@@ -59,12 +71,150 @@
 (func @vk.bufPtr {:params [[buf (slice u8)]] :ret u64 :effects [State Unsafe]}
   (ret (unsafe_addr (addr buf [0]))))
 
-; Initialize Vulkan 1.1 instance, surface, device, swapchain, render pass,
-; SPIR-V 1.3 graphics pipeline, framebuffers, command buffer, and sync objects.
+(func @vk.clampU32 {:params [[v u32] [lo u32] [hi u32]] :ret u32}
+  (if (< v lo) (do (ret lo)))
+  (if (> v hi) (do (ret hi)))
+  (ret v))
+
+; Create swapchain, image views, and framebuffers using live surface capabilities.
+(func @vk.createSwapchain {:params [[ctx (ptr @vk.Ctx)] [reqW u32] [reqH u32]] :ret bool :effects [Alloc State Unsafe]}
+  (let physDev u64 (load (addr ctx .PhysDev)))
+  (let surf u64 (load (addr ctx .Surface)))
+  (let dev u64 (load (addr ctx .Device)))
+  (let rp u64 (load (addr ctx .RenderPass)))
+
+  (let caps (slice u8) (new_slice 64 64))
+  (call @vk.zeroBuf caps 64)
+  (if (!= (call @vk.GetPhysicalDeviceSurfaceCapabilitiesKHR physDev surf (call @vk.bufPtr caps)) 0) (do (ret false)))
+
+  (let minImg0 u32 (call @vk.getU32 caps 0))
+  (let maxImg0 u32 (call @vk.getU32 caps 4))
+  (let curW u32 (call @vk.getU32 caps 16))
+  (let curH u32 (call @vk.getU32 caps 20))
+  (let minW u32 (call @vk.getU32 caps 24))
+  (let minH u32 (call @vk.getU32 caps 28))
+  (let maxW u32 (call @vk.getU32 caps 32))
+  (let maxH u32 (call @vk.getU32 caps 36))
+
+  (let useCur bool (and (!= curW 4294967295) (and (> curW 0) (> curH 0))))
+  (let w u32 (if useCur (do (yield curW)) (do (yield (call @vk.clampU32 reqW minW maxW)))))
+  (let h u32 (if useCur (do (yield curH)) (do (yield (call @vk.clampU32 reqH minH maxH)))))
+  (if (or (= w 0) (= h 0)) (do (ret false)))
+
+  (let imgReq0 u32 (if (< minImg0 2) (do (yield 2)) (do (yield minImg0))))
+  (let imgReq u32 (if (and (> maxImg0 0) (> imgReq0 maxImg0)) (do (yield maxImg0)) (do (yield imgReq0))))
+
+  (let scCI (slice u8) (new_slice 112 112))
+  (call @vk.zeroBuf scCI 112)
+  (call @vk.putU32 scCI 0 1000001000) ; VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+  (call @vk.putU64 scCI 24 surf)
+  (call @vk.putU32 scCI 32 imgReq) ; minImageCount
+  (call @vk.putU32 scCI 36 44)     ; VK_FORMAT_B8G8R8A8_UNORM
+  (call @vk.putU32 scCI 40 0)      ; VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+  (call @vk.putU32 scCI 44 w)
+  (call @vk.putU32 scCI 48 h)
+  (call @vk.putU32 scCI 52 1)      ; imageArrayLayers
+  (call @vk.putU32 scCI 56 16)     ; VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+  (call @vk.putU32 scCI 60 0)      ; VK_SHARING_MODE_EXCLUSIVE
+  (call @vk.putU32 scCI 80 1)      ; VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+  (call @vk.putU32 scCI 84 1)      ; VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+  (call @vk.putU32 scCI 88 2)      ; VK_PRESENT_MODE_FIFO_KHR
+  (call @vk.putU32 scCI 92 1)      ; clipped = VK_TRUE
+
+  (let scOut (ptr u64) (new))
+  (if (!= (call @vk.CreateSwapchainKHR dev (call @vk.bufPtr scCI) 0 (unsafe_addr scOut)) 0) (do (ret false)))
+  (let sc u64 (load scOut))
+  (store (addr ctx .Swapchain) sc)
+  (store (addr ctx .Width) w)
+  (store (addr ctx .Height) h)
+  (store (addr ctx .ReqW) w)
+  (store (addr ctx .ReqH) h)
+
+  (let imgCntP (ptr u32) (new))
+  (store imgCntP 8)
+  (let imgs (slice u8) (new_slice 64 64))
+  (call @vk.zeroBuf imgs 64)
+  (if (!= (call @vk.GetSwapchainImagesKHR dev sc (unsafe_addr imgCntP) (call @vk.bufPtr imgs)) 0) (do (ret false)))
+  (let imgCnt0 u32 (load imgCntP))
+  (let imgCnt u32 (if (> imgCnt0 8) (do (yield 8)) (do (yield imgCnt0))))
+  (store (addr ctx .ImgCount) imgCnt)
+
+  (let ivCI (slice u8) (new_slice 80 80))
+  (let fbCI (slice u8) (new_slice 64 64))
+  (let fbAtt (ptr u64) (new))
+  (loop [[i u32 0]]
+    (if (>= i imgCnt) (do (break)))
+    (let imgP (ptr u64) (unsafe_ptr (add.wrap (call @vk.bufPtr imgs) (convert.wrap (mul.wrap i 8)))))
+    (let img u64 (load imgP))
+    (store (addr ctx .Images [i]) img)
+
+    (call @vk.zeroBuf ivCI 80)
+    (call @vk.putU32 ivCI 0 15) ; VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
+    (call @vk.putU64 ivCI 24 img)
+    (call @vk.putU32 ivCI 32 1)  ; VK_IMAGE_VIEW_TYPE_2D
+    (call @vk.putU32 ivCI 36 44) ; VK_FORMAT_B8G8R8A8_UNORM
+    (call @vk.putU32 ivCI 56 1)  ; VK_IMAGE_ASPECT_COLOR_BIT
+    (call @vk.putU32 ivCI 64 1)  ; levelCount
+    (call @vk.putU32 ivCI 72 1)  ; layerCount
+    (let ivOut (ptr u64) (new))
+    (if (!= (call @vk.CreateImageView dev (call @vk.bufPtr ivCI) 0 (unsafe_addr ivOut)) 0) (do (ret false)))
+    (let iv u64 (load ivOut))
+    (store (addr ctx .ImageViews [i]) iv)
+
+    (store fbAtt iv)
+    (call @vk.zeroBuf fbCI 64)
+    (call @vk.putU32 fbCI 0 37) ; VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO
+    (call @vk.putU64 fbCI 24 rp)
+    (call @vk.putU32 fbCI 32 1)
+    (call @vk.putU64 fbCI 40 (unsafe_addr fbAtt))
+    (call @vk.putU32 fbCI 48 w)
+    (call @vk.putU32 fbCI 52 h)
+    (call @vk.putU32 fbCI 56 1)
+    (let fbOut (ptr u64) (new))
+    (if (!= (call @vk.CreateFramebuffer dev (call @vk.bufPtr fbCI) 0 (unsafe_addr fbOut)) 0) (do (ret false)))
+    (store (addr ctx .Framebuffers [i]) (load fbOut))
+    (next (add.wrap i 1)))
+
+  (store (addr ctx .NeedsResize) false)
+  (ret true))
+
+(func @vk.destroySwapchain {:params [[ctx (ptr @vk.Ctx)]] :effects [State Unsafe]}
+  (let dev u64 (load (addr ctx .Device)))
+  (let imgCnt u32 (load (addr ctx .ImgCount)))
+  (loop [[i u32 0]]
+    (if (>= i imgCnt) (do (break)))
+    (let fb u64 (load (addr ctx .Framebuffers [i])))
+    (if (!= fb 0) (do (call @vk.DestroyFramebuffer dev fb 0)))
+    (store (addr ctx .Framebuffers [i]) 0)
+    (let iv u64 (load (addr ctx .ImageViews [i])))
+    (if (!= iv 0) (do (call @vk.DestroyImageView dev iv 0)))
+    (store (addr ctx .ImageViews [i]) 0)
+    (next (add.wrap i 1)))
+  (store (addr ctx .ImgCount) 0)
+  (let sc u64 (load (addr ctx .Swapchain)))
+  (if (!= sc 0) (do
+    (call @vk.DestroySwapchainKHR dev sc 0)
+    (store (addr ctx .Swapchain) 0)))
+  (ret))
+
+(func @vk.recreateSwapchain {:params [[ctx (ptr @vk.Ctx)]] :ret bool :effects [Alloc State Unsafe]}
+  (if (load (addr ctx .SurfaceLost)) (do (ret false)))
+  (let dev u64 (load (addr ctx .Device)))
+  (let _ i32 (call @vk.DeviceWaitIdle dev))
+  (call @vk.destroySwapchain ctx)
+  (ret (call @vk.createSwapchain ctx (load (addr ctx .ReqW)) (load (addr ctx .ReqH)))))
+
+; Initialize Vulkan 1.1 instance, surface, device, render pass, SPIR-V 1.3 graphics pipeline,
+; swapchain, framebuffers, command buffer, and sync objects.
 (func @vk.init {:params [[ctx (ptr @vk.Ctx)] [nativeConn u64] [nativeWin u64] [w u32] [h u32]] :ret bool :effects [Alloc State Unsafe]}
   (store (addr ctx .Width) w)
   (store (addr ctx .Height) h)
+  (store (addr ctx .ReqW) w)
+  (store (addr ctx .ReqH) h)
   (store (addr ctx .Ready) false)
+  (store (addr ctx .InFrame) false)
+  (store (addr ctx .NeedsResize) false)
+  (store (addr ctx .SurfaceLost) false)
 
   ; 1. VkApplicationInfo + VkInstanceCreateInfo
   (let appInfo (slice u8) (new_slice 64 64))
@@ -74,7 +224,7 @@
   (call @vk.putU32 appInfo 24 1)
   (call @vk.putU64 appInfo 32 (unsafe_addr (cstr "FinCore")))
   (call @vk.putU32 appInfo 40 1)
-  (call @vk.putU32 appInfo 44 4198400) ; VK_API_VERSION_1_1 (1<<22 | 1<<12)
+  (call @vk.putU32 appInfo 44 4198400) ; VK_API_VERSION_1_1
 
   (let extArr (slice u8) (new_slice 16 16))
   (call @vk.putU64 extArr 0 (unsafe_addr (cstr "VK_KHR_surface")))
@@ -84,7 +234,7 @@
   (call @vk.zeroBuf instCI 64)
   (call @vk.putU32 instCI 0 1) ; VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
   (call @vk.putU64 instCI 24 (call @vk.bufPtr appInfo))
-  (call @vk.putU32 instCI 48 2) ; enabledExtensionCount
+  (call @vk.putU32 instCI 48 2)
   (call @vk.putU64 instCI 56 (call @vk.bufPtr extArr))
 
   (let instOut (ptr u64) (new))
@@ -116,8 +266,8 @@
   (let qCI (slice u8) (new_slice 40 40))
   (call @vk.zeroBuf qCI 40)
   (call @vk.putU32 qCI 0 2) ; VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
-  (call @vk.putU32 qCI 20 0) ; queueFamilyIndex = 0
-  (call @vk.putU32 qCI 24 1) ; queueCount = 1
+  (call @vk.putU32 qCI 20 0)
+  (call @vk.putU32 qCI 24 1)
   (call @vk.putU64 qCI 32 (call @vk.bufPtr prio))
 
   (let devExts (slice u8) (new_slice 8 8))
@@ -126,9 +276,9 @@
   (let devCI (slice u8) (new_slice 72 72))
   (call @vk.zeroBuf devCI 72)
   (call @vk.putU32 devCI 0 3) ; VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
-  (call @vk.putU32 devCI 20 1) ; queueCreateInfoCount
+  (call @vk.putU32 devCI 20 1)
   (call @vk.putU64 devCI 24 (call @vk.bufPtr qCI))
-  (call @vk.putU32 devCI 48 1) ; enabledExtensionCount
+  (call @vk.putU32 devCI 48 1)
   (call @vk.putU64 devCI 56 (call @vk.bufPtr devExts))
 
   (let devOut (ptr u64) (new))
@@ -140,59 +290,7 @@
   (call @vk.GetDeviceQueue dev 0 0 (unsafe_addr qOut))
   (store (addr ctx .Queue) (load qOut))
 
-  ; 5. Create Swapchain (BGRA8_UNORM = 44, FIFO = 2, 2 images)
-  (let scCI (slice u8) (new_slice 112 112))
-  (call @vk.zeroBuf scCI 112)
-  (call @vk.putU32 scCI 0 1000001000) ; VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
-  (call @vk.putU64 scCI 24 surf)
-  (call @vk.putU32 scCI 32 2)  ; minImageCount
-  (call @vk.putU32 scCI 36 44) ; VK_FORMAT_B8G8R8A8_UNORM
-  (call @vk.putU32 scCI 40 0)  ; VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
-  (call @vk.putU32 scCI 44 w)
-  (call @vk.putU32 scCI 48 h)
-  (call @vk.putU32 scCI 52 1)  ; imageArrayLayers
-  (call @vk.putU32 scCI 56 16) ; VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-  (call @vk.putU32 scCI 60 0)  ; VK_SHARING_MODE_EXCLUSIVE
-  (call @vk.putU32 scCI 80 1)  ; VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-  (call @vk.putU32 scCI 84 1)  ; VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-  (call @vk.putU32 scCI 88 2)  ; VK_PRESENT_MODE_FIFO_KHR
-  (call @vk.putU32 scCI 92 1)  ; clipped = VK_TRUE
-
-  (let scOut (ptr u64) (new))
-  (if (!= (call @vk.CreateSwapchainKHR dev (call @vk.bufPtr scCI) 0 (unsafe_addr scOut)) 0) (do (ret false)))
-  (let sc u64 (load scOut))
-  (store (addr ctx .Swapchain) sc)
-
-  (let imgCntP (ptr u32) (new))
-  (store imgCntP 8)
-  (let imgs (slice u8) (new_slice 64 64))
-  (call @vk.zeroBuf imgs 64)
-  (if (!= (call @vk.GetSwapchainImagesKHR dev sc (unsafe_addr imgCntP) (call @vk.bufPtr imgs)) 0) (do (ret false)))
-  (let imgCnt0 u32 (load imgCntP))
-  (let imgCnt u32 (if (> imgCnt0 8) (do (yield 8)) (do (yield imgCnt0))))
-  (store (addr ctx .ImgCount) imgCnt)
-
-  ; 6. Create ImageViews for each swapchain image
-  (let ivCI (slice u8) (new_slice 80 80))
-  (loop [[i u32 0]]
-    (if (>= i imgCnt) (do (break)))
-    (let imgP (ptr u64) (unsafe_ptr (add.wrap (call @vk.bufPtr imgs) (convert.wrap (mul.wrap i 8)))))
-    (let img u64 (load imgP))
-    (store (addr ctx .Images [i]) img)
-    (call @vk.zeroBuf ivCI 80)
-    (call @vk.putU32 ivCI 0 15) ; VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
-    (call @vk.putU64 ivCI 24 img)
-    (call @vk.putU32 ivCI 32 1)  ; VK_IMAGE_VIEW_TYPE_2D
-    (call @vk.putU32 ivCI 36 44) ; VK_FORMAT_B8G8R8A8_UNORM
-    (call @vk.putU32 ivCI 56 1)  ; VK_IMAGE_ASPECT_COLOR_BIT
-    (call @vk.putU32 ivCI 64 1)  ; levelCount
-    (call @vk.putU32 ivCI 72 1)  ; layerCount
-    (let ivOut (ptr u64) (new))
-    (if (!= (call @vk.CreateImageView dev (call @vk.bufPtr ivCI) 0 (unsafe_addr ivOut)) 0) (do (ret false)))
-    (store (addr ctx .ImageViews [i]) (load ivOut))
-    (next (add.wrap i 1)))
-
-  ; 7. Create RenderPass (1 color attachment, CLEAR -> PRESENT_SRC_KHR)
+  ; 5. Create RenderPass (1 color attachment, CLEAR -> PRESENT_SRC_KHR)
   (let attDesc (slice u8) (new_slice 36 36))
   (call @vk.zeroBuf attDesc 36)
   (call @vk.putU32 attDesc 4 44)  ; VK_FORMAT_B8G8R8A8_UNORM
@@ -205,21 +303,21 @@
   (call @vk.putU32 attDesc 32 1000001002) ; finalLayout = PRESENT_SRC_KHR
 
   (let attRef (slice u8) (new_slice 8 8))
-  (call @vk.putU32 attRef 0 0) ; attachment = 0
+  (call @vk.putU32 attRef 0 0)
   (call @vk.putU32 attRef 4 2) ; VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
 
   (let subpass (slice u8) (new_slice 72 72))
   (call @vk.zeroBuf subpass 72)
-  (call @vk.putU32 subpass 4 0)  ; VK_PIPELINE_BIND_POINT_GRAPHICS
-  (call @vk.putU32 subpass 24 1) ; colorAttachmentCount = 1
+  (call @vk.putU32 subpass 4 0)
+  (call @vk.putU32 subpass 24 1)
   (call @vk.putU64 subpass 32 (call @vk.bufPtr attRef))
 
   (let rpCI (slice u8) (new_slice 64 64))
   (call @vk.zeroBuf rpCI 64)
   (call @vk.putU32 rpCI 0 38) ; VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO
-  (call @vk.putU32 rpCI 20 1) ; attachmentCount
+  (call @vk.putU32 rpCI 20 1)
   (call @vk.putU64 rpCI 24 (call @vk.bufPtr attDesc))
-  (call @vk.putU32 rpCI 32 1) ; subpassCount
+  (call @vk.putU32 rpCI 32 1)
   (call @vk.putU64 rpCI 40 (call @vk.bufPtr subpass))
 
   (let rpOut (ptr u64) (new))
@@ -227,7 +325,7 @@
   (let rp u64 (load rpOut))
   (store (addr ctx .RenderPass) rp)
 
-  ; 8. Emit SPIR-V 1.3 vertex & fragment shaders directly from fcodegen/spirv/spirv.fms!
+  ; 6. Emit SPIR-V 1.3 vertex & fragment shaders directly from fcodegen/spirv/spirv.fms!
   (let vertSpv (slice u8) (new_slice 8192 8192))
   (let vertLen usize (call @spirv.EmitQuadVert vertSpv))
   (let fragSpv (slice u8) (new_slice 8192 8192))
@@ -250,23 +348,23 @@
   (if (!= (call @vk.CreateShaderModule dev (call @vk.bufPtr smCI) 0 (unsafe_addr fsOut)) 0) (do (ret false)))
   (let fsMod u64 (load fsOut))
 
-  ; 9. PipelineLayout with 32-byte PushConstants (8 x f32: x, y, w, h, r, g, b, mode)
+  ; 7. PipelineLayout with 32-byte PushConstants (8 x f32: x, y, w, h, r, g, b, signedAlpha)
   (let pcRange (slice u8) (new_slice 12 12))
   (call @vk.putU32 pcRange 0 17) ; VK_SHADER_STAGE_VERTEX_BIT | FRAGMENT_BIT
-  (call @vk.putU32 pcRange 4 0)  ; offset
-  (call @vk.putU32 pcRange 8 32) ; size = 32 bytes
+  (call @vk.putU32 pcRange 4 0)
+  (call @vk.putU32 pcRange 8 32)
 
   (let plCI (slice u8) (new_slice 48 48))
   (call @vk.zeroBuf plCI 48)
   (call @vk.putU32 plCI 0 30) ; VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
-  (call @vk.putU32 plCI 36 1) ; pushConstantRangeCount
+  (call @vk.putU32 plCI 36 1)
   (call @vk.putU64 plCI 40 (call @vk.bufPtr pcRange))
   (let plOut (ptr u64) (new))
   (if (!= (call @vk.CreatePipelineLayout dev (call @vk.bufPtr plCI) 0 (unsafe_addr plOut)) 0) (do (ret false)))
   (let pipeLayout u64 (load plOut))
   (store (addr ctx .PipeLayout) pipeLayout)
 
-  ; 10. Graphics Pipeline (2 stages, empty vertex input, triangle list, dynamic viewport/scissor)
+  ; 8. Graphics Pipeline (2 stages, empty vertex input, triangle list, dynamic viewport/scissor)
   (let stages (slice u8) (new_slice 96 96))
   (call @vk.zeroBuf stages 96)
   (let mainStr u64 (unsafe_addr (cstr "main")))
@@ -281,28 +379,28 @@
 
   (let vtxIn (slice u8) (new_slice 48 48))
   (call @vk.zeroBuf vtxIn 48)
-  (call @vk.putU32 vtxIn 0 19) ; VERTEX_INPUT_STATE
+  (call @vk.putU32 vtxIn 0 19)
 
   (let inpAsm (slice u8) (new_slice 32 32))
   (call @vk.zeroBuf inpAsm 32)
-  (call @vk.putU32 inpAsm 0 20) ; INPUT_ASSEMBLY_STATE
-  (call @vk.putU32 inpAsm 20 3) ; VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+  (call @vk.putU32 inpAsm 0 20)
+  (call @vk.putU32 inpAsm 20 3) ; TRIANGLE_LIST
 
   (let vpState (slice u8) (new_slice 48 48))
   (call @vk.zeroBuf vpState 48)
-  (call @vk.putU32 vpState 0 22) ; VIEWPORT_STATE
-  (call @vk.putU32 vpState 20 1) ; viewportCount
-  (call @vk.putU32 vpState 36 1) ; scissorCount
+  (call @vk.putU32 vpState 0 22)
+  (call @vk.putU32 vpState 20 1)
+  (call @vk.putU32 vpState 36 1)
 
   (let rast (slice u8) (new_slice 64 64))
   (call @vk.zeroBuf rast 64)
-  (call @vk.putU32 rast 0 23) ; RASTERIZATION_STATE
-  (call @vk.putF32 rast 60 (call @tetris.f32i 1)) ; lineWidth = 1.0
+  (call @vk.putU32 rast 0 23)
+  (call @vk.putF32 rast 60 (call @tetris.f32i 1))
 
   (let msaa (slice u8) (new_slice 64 64))
   (call @vk.zeroBuf msaa 64)
-  (call @vk.putU32 msaa 0 24) ; MULTISAMPLE_STATE
-  (call @vk.putU32 msaa 20 1) ; VK_SAMPLE_COUNT_1_BIT
+  (call @vk.putU32 msaa 0 24)
+  (call @vk.putU32 msaa 20 1)
 
   (let cbAtt (slice u8) (new_slice 32 32))
   (call @vk.zeroBuf cbAtt 32)
@@ -310,27 +408,27 @@
   (call @vk.putU32 cbAtt 4 6)  ; SRC_ALPHA
   (call @vk.putU32 cbAtt 8 7)  ; ONE_MINUS_SRC_ALPHA
   (call @vk.putU32 cbAtt 16 1) ; ONE
-  (call @vk.putU32 cbAtt 28 15) ; RGBA write mask
+  (call @vk.putU32 cbAtt 28 15)
 
   (let cbState (slice u8) (new_slice 56 56))
   (call @vk.zeroBuf cbState 56)
-  (call @vk.putU32 cbState 0 26) ; COLOR_BLEND_STATE
-  (call @vk.putU32 cbState 28 1) ; attachmentCount
+  (call @vk.putU32 cbState 0 26)
+  (call @vk.putU32 cbState 28 1)
   (call @vk.putU64 cbState 32 (call @vk.bufPtr cbAtt))
 
   (let dynVals (slice u8) (new_slice 8 8))
-  (call @vk.putU32 dynVals 0 0) ; VK_DYNAMIC_STATE_VIEWPORT
-  (call @vk.putU32 dynVals 4 1) ; VK_DYNAMIC_STATE_SCISSOR
+  (call @vk.putU32 dynVals 0 0) ; VIEWPORT
+  (call @vk.putU32 dynVals 4 1) ; SCISSOR
   (let dynState (slice u8) (new_slice 32 32))
   (call @vk.zeroBuf dynState 32)
-  (call @vk.putU32 dynState 0 27) ; DYNAMIC_STATE
+  (call @vk.putU32 dynState 0 27)
   (call @vk.putU32 dynState 20 2)
   (call @vk.putU64 dynState 24 (call @vk.bufPtr dynVals))
 
   (let gpCI (slice u8) (new_slice 144 144))
   (call @vk.zeroBuf gpCI 144)
-  (call @vk.putU32 gpCI 0 28) ; VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO
-  (call @vk.putU32 gpCI 20 2) ; stageCount
+  (call @vk.putU32 gpCI 0 28)
+  (call @vk.putU32 gpCI 20 2)
   (call @vk.putU64 gpCI 24 (call @vk.bufPtr stages))
   (call @vk.putU64 gpCI 32 (call @vk.bufPtr vtxIn))
   (call @vk.putU64 gpCI 40 (call @vk.bufPtr inpAsm))
@@ -349,30 +447,14 @@
   (if (!= gpRes 0) (do (ret false)))
   (store (addr ctx .Pipeline) (load pipeOut))
 
-  ; 11. Framebuffers
-  (let fbCI (slice u8) (new_slice 64 64))
-  (let fbAtt (ptr u64) (new))
-  (loop [[i u32 0]]
-    (if (>= i imgCnt) (do (break)))
-    (store fbAtt (load (addr ctx .ImageViews [i])))
-    (call @vk.zeroBuf fbCI 64)
-    (call @vk.putU32 fbCI 0 37) ; VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO
-    (call @vk.putU64 fbCI 24 rp)
-    (call @vk.putU32 fbCI 32 1)
-    (call @vk.putU64 fbCI 40 (unsafe_addr fbAtt))
-    (call @vk.putU32 fbCI 48 w)
-    (call @vk.putU32 fbCI 52 h)
-    (call @vk.putU32 fbCI 56 1)
-    (let fbOut (ptr u64) (new))
-    (if (!= (call @vk.CreateFramebuffer dev (call @vk.bufPtr fbCI) 0 (unsafe_addr fbOut)) 0) (do (ret false)))
-    (store (addr ctx .Framebuffers [i]) (load fbOut))
-    (next (add.wrap i 1)))
+  ; 9. Create initial swapchain, image views, and framebuffers from live surface capabilities
+  (if (not (call @vk.createSwapchain ctx w h)) (do (ret false)))
 
-  ; 12. Command pool, command buffer, semaphores, fence
+  ; 10. Command pool, command buffer, semaphores, fence
   (let cpCI (slice u8) (new_slice 24 24))
   (call @vk.zeroBuf cpCI 24)
   (call @vk.putU32 cpCI 0 39) ; VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO
-  (call @vk.putU32 cpCI 16 2) ; VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+  (call @vk.putU32 cpCI 16 2) ; RESET_COMMAND_BUFFER_BIT
   (let cpOut (ptr u64) (new))
   (if (!= (call @vk.CreateCommandPool dev (call @vk.bufPtr cpCI) 0 (unsafe_addr cpOut)) 0) (do (ret false)))
   (let cmdPool u64 (load cpOut))
@@ -380,17 +462,17 @@
 
   (let cbAI (slice u8) (new_slice 32 32))
   (call @vk.zeroBuf cbAI 32)
-  (call @vk.putU32 cbAI 0 40) ; VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
+  (call @vk.putU32 cbAI 0 40)
   (call @vk.putU64 cbAI 16 cmdPool)
-  (call @vk.putU32 cbAI 24 0) ; PRIMARY
-  (call @vk.putU32 cbAI 28 1) ; count = 1
+  (call @vk.putU32 cbAI 24 0)
+  (call @vk.putU32 cbAI 28 1)
   (let cbOut (ptr u64) (new))
   (if (!= (call @vk.AllocateCommandBuffers dev (call @vk.bufPtr cbAI) (unsafe_addr cbOut)) 0) (do (ret false)))
   (store (addr ctx .CmdBuf) (load cbOut))
 
   (let semCI (slice u8) (new_slice 24 24))
   (call @vk.zeroBuf semCI 24)
-  (call @vk.putU32 semCI 0 9) ; VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+  (call @vk.putU32 semCI 0 9)
   (let s1 (ptr u64) (new))
   (let s2 (ptr u64) (new))
   (if (!= (call @vk.CreateSemaphore dev (call @vk.bufPtr semCI) 0 (unsafe_addr s1)) 0) (do (ret false)))
@@ -400,8 +482,8 @@
 
   (let fCI (slice u8) (new_slice 24 24))
   (call @vk.zeroBuf fCI 24)
-  (call @vk.putU32 fCI 0 8)  ; VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
-  (call @vk.putU32 fCI 16 1) ; VK_FENCE_CREATE_SIGNALED_BIT
+  (call @vk.putU32 fCI 0 8)
+  (call @vk.putU32 fCI 16 1) ; SIGNALED_BIT
   (let fOut (ptr u64) (new))
   (if (!= (call @vk.CreateFence dev (call @vk.bufPtr fCI) 0 (unsafe_addr fOut)) 0) (do (ret false)))
   (store (addr ctx .InFlightFence) (load fOut))
@@ -410,17 +492,34 @@
   (ret true))
 
 (func @vk.beginFrame {:params [[ctx (ptr @vk.Ctx)]] :effects [Alloc State Unsafe]}
+  (store (addr ctx .InFrame) false)
   (if (not (load (addr ctx .Ready))) (do (ret)))
+  (if (load (addr ctx .SurfaceLost)) (do (ret)))
+  (if (load (addr ctx .NeedsResize)) (do
+    (if (not (call @vk.recreateSwapchain ctx)) (do (ret)))))
+
   (let dev u64 (load (addr ctx .Device)))
   (let fenceP (ptr u64) (new))
   (store fenceP (load (addr ctx .InFlightFence)))
   (let maxU64 u64 (sub.wrap 0 1))
   (let _ i32 (call @vk.WaitForFences dev 1 (unsafe_addr fenceP) 1 maxU64))
-  (let _ i32 (call @vk.ResetFences dev 1 (unsafe_addr fenceP)))
 
   (let imgIdxP (ptr u32) (new))
   (let acq i32 (call @vk.AcquireNextImageKHR dev (load (addr ctx .Swapchain)) maxU64 (load (addr ctx .ImgAvailSem)) 0 (unsafe_addr imgIdxP)))
-  (if (< acq 0) (do (ret)))
+  ; VK_ERROR_OUT_OF_DATE_KHR = -1000001004
+  (if (= acq (const -1000001004)) (do
+    (store (addr ctx .NeedsResize) true)
+    (let _ bool (call @vk.recreateSwapchain ctx))
+    (ret)))
+  ; VK_ERROR_SURFACE_LOST_KHR = -1000000000 or other fatal error (< 0)
+  (if (< acq 0) (do
+    (store (addr ctx .SurfaceLost) true)
+    (ret)))
+  ; VK_SUBOPTIMAL_KHR = 1000001003 -> continue this frame, recreate next frame
+  (if (= acq 1000001003) (do
+    (store (addr ctx .NeedsResize) true)))
+
+  (let _ i32 (call @vk.ResetFences dev 1 (unsafe_addr fenceP)))
   (let imgIdx u32 (load imgIdxP))
   (store (addr ctx .CurImgIdx) imgIdx)
 
@@ -429,7 +528,7 @@
   (let cbBI (slice u8) (new_slice 32 32))
   (call @vk.zeroBuf cbBI 32)
   (call @vk.putU32 cbBI 0 42) ; VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
-  (let _ i32 (call @vk.BeginCommandBuffer cmd (call @vk.bufPtr cbBI)))
+  (if (!= (call @vk.BeginCommandBuffer cmd (call @vk.bufPtr cbBI)) 0) (do (ret)))
 
   ; Clear color: deep midnight navy (0.05, 0.06, 0.10, 1.0)
   (let clearVal (slice u8) (new_slice 16 16))
@@ -464,21 +563,24 @@
   (call @vk.putU32 sc 8 (load (addr ctx .Width)))
   (call @vk.putU32 sc 12 (load (addr ctx .Height)))
   (call @vk.CmdSetScissor cmd 0 1 (call @vk.bufPtr sc))
+
+  (store (addr ctx .InFrame) true)
   (ret))
 
 (func @vk.drawRect {:params [[ctx (ptr @vk.Ctx)] [x f32] [y f32] [w f32] [h f32] [rgba u32]] :effects [Alloc State Unsafe]}
-  (if (not (load (addr ctx .Ready))) (do (ret)))
+  (if (not (load (addr ctx .InFrame))) (do (ret)))
   (let fw f32 (call @tetris.f32i (convert.wrap (load (addr ctx .Width)))))
   (let fh f32 (call @tetris.f32i (convert.wrap (load (addr ctx .Height)))))
-  (let f2 f32 (call @tetris.f32i 2))
+  (let f0 f32 (call @tetris.f32i 0))
   (let f1 f32 (call @tetris.f32i 1))
+  (let f2 f32 (call @tetris.f32i 2))
   (let f255 f32 (call @tetris.f32i 255))
   ; Convert pixel rect (x, y, w, h) to NDC [-1, 1]
   (let nx f32 (fsub (fmul (fdiv x fw) f2) f1))
   (let ny f32 (fsub (fmul (fdiv y fh) f2) f1))
   (let nw f32 (fmul (fdiv w fw) f2))
   (let nh f32 (fmul (fdiv h fh) f2))
-  ; Unpack 0xRRGGBBAA into normalized float RGB + bevel mode
+  ; Unpack 0xRRGGBBAA into normalized float RGBA
   (let rI i32 (convert.wrap (bit_and (shr rgba 24) 255)))
   (let gI i32 (convert.wrap (bit_and (shr rgba 16) 255)))
   (let bI i32 (convert.wrap (bit_and (shr rgba 8) 255)))
@@ -486,7 +588,22 @@
   (let rf f32 (fdiv (call @tetris.f32i rI) f255))
   (let gf f32 (fdiv (call @tetris.f32i gI) f255))
   (let bf f32 (fdiv (call @tetris.f32i bI) f255))
-  (let mf f32 (if (< aI 200) (do (yield f2)) (do (yield f1))))
+  (let af f32 (fdiv (call @tetris.f32i (convert.wrap aI)) f255))
+
+  ; Apply 3D bevel ONLY to opaque square Tetris blocks (10 <= w <= 140, |w-h| < 0.5, a >= 200).
+  ; Everything else (panels, borders, text pixels, banners, empty grid, ghost) uses flat (-af).
+  (let diff f32 (fsub w h))
+  (let absDiff f32 (if (< diff f0) (do (yield (fsub f0 diff))) (do (yield diff))))
+  (let half f32 (fdiv f1 f2))
+  (let isBevel bool
+    (if (< absDiff half)
+      (do (if (>= w (call @tetris.f32i 10))
+        (do (if (<= w (call @tetris.f32i 140))
+          (do (yield (>= aI 200)))
+          (do (yield false))))
+        (do (yield false))))
+      (do (yield false))))
+  (let signedA f32 (if isBevel (do (yield af)) (do (yield (fsub f0 af)))))
 
   (let pc (slice u8) (new_slice 32 32))
   (call @vk.putF32 pc 0 nx)
@@ -496,14 +613,15 @@
   (call @vk.putF32 pc 16 rf)
   (call @vk.putF32 pc 20 gf)
   (call @vk.putF32 pc 24 bf)
-  (call @vk.putF32 pc 28 mf)
+  (call @vk.putF32 pc 28 signedA)
   (let cmd u64 (load (addr ctx .CmdBuf)))
   (call @vk.CmdPushConstants cmd (load (addr ctx .PipeLayout)) 17 0 32 (call @vk.bufPtr pc))
   (call @vk.CmdDraw cmd 6 1 0 0)
   (ret))
 
 (func @vk.endFrame {:params [[ctx (ptr @vk.Ctx)]] :effects [Alloc State Unsafe]}
-  (if (not (load (addr ctx .Ready))) (do (ret)))
+  (if (not (load (addr ctx .InFrame))) (do (ret)))
+  (store (addr ctx .InFrame) false)
   (let cmd u64 (load (addr ctx .CmdBuf)))
   (call @vk.CmdEndRenderPass cmd)
   (let _ i32 (call @vk.EndCommandBuffer cmd))
@@ -541,27 +659,26 @@
   (call @vk.putU32 presInfo 32 1)
   (call @vk.putU64 presInfo 40 (unsafe_addr scP))
   (call @vk.putU64 presInfo 48 (unsafe_addr idxP))
-  (let _ i32 (call @vk.QueuePresentKHR (load (addr ctx .Queue)) (call @vk.bufPtr presInfo)))
+  (let presRes i32 (call @vk.QueuePresentKHR (load (addr ctx .Queue)) (call @vk.bufPtr presInfo)))
+  (if (or (= presRes (const -1000001004)) (= presRes 1000001003)) (do
+    (store (addr ctx .NeedsResize) true)))
+  (if (= presRes (const -1000000000)) (do
+    (store (addr ctx .SurfaceLost) true)))
   (ret))
 
 (func @vk.destroy {:params [[ctx (ptr @vk.Ctx)]] :effects [State Unsafe]}
   (if (not (load (addr ctx .Ready))) (do (ret)))
+  (store (addr ctx .InFrame) false)
   (let dev u64 (load (addr ctx .Device)))
   (let _ i32 (call @vk.DeviceWaitIdle dev))
   (call @vk.DestroyFence dev (load (addr ctx .InFlightFence)) 0)
   (call @vk.DestroySemaphore dev (load (addr ctx .RenderDoneSem)) 0)
   (call @vk.DestroySemaphore dev (load (addr ctx .ImgAvailSem)) 0)
   (call @vk.DestroyCommandPool dev (load (addr ctx .CmdPool)) 0)
-  (let imgCnt u32 (load (addr ctx .ImgCount)))
-  (loop [[i u32 0]]
-    (if (>= i imgCnt) (do (break)))
-    (call @vk.DestroyFramebuffer dev (load (addr ctx .Framebuffers [i])) 0)
-    (call @vk.DestroyImageView dev (load (addr ctx .ImageViews [i])) 0)
-    (next (add.wrap i 1)))
+  (call @vk.destroySwapchain ctx)
   (call @vk.DestroyPipeline dev (load (addr ctx .Pipeline)) 0)
   (call @vk.DestroyPipelineLayout dev (load (addr ctx .PipeLayout)) 0)
   (call @vk.DestroyRenderPass dev (load (addr ctx .RenderPass)) 0)
-  (call @vk.DestroySwapchainKHR dev (load (addr ctx .Swapchain)) 0)
   (call @vk.DestroyDevice dev 0)
   (call @vk.DestroySurfaceKHR (load (addr ctx .Instance)) (load (addr ctx .Surface)) 0)
   (call @vk.DestroyInstance (load (addr ctx .Instance)) 0)

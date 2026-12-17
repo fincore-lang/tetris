@@ -7,6 +7,7 @@
 (extern @vk.DestroyInstance          {:lib "libvulkan.so.1" :sym "vkDestroyInstance"          :params [[inst u64] [alloc u64]] :effects [Unsafe]})
 (extern @vk.CreateXcbSurfaceKHR      {:lib "libvulkan.so.1" :sym "vkCreateXcbSurfaceKHR"      :params [[inst u64] [ci u64] [alloc u64] [surf u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.DestroySurfaceKHR        {:lib "libvulkan.so.1" :sym "vkDestroySurfaceKHR"        :params [[inst u64] [surf u64] [alloc u64]] :effects [Unsafe]})
+(extern @vk.GetPhysicalDeviceSurfaceCapabilitiesKHR {:lib "libvulkan.so.1" :sym "vkGetPhysicalDeviceSurfaceCapabilitiesKHR" :params [[phys u64] [surf u64] [caps u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.EnumeratePhysicalDevices {:lib "libvulkan.so.1" :sym "vkEnumeratePhysicalDevices" :params [[inst u64] [cnt u64] [devs u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.CreateDevice             {:lib "libvulkan.so.1" :sym "vkCreateDevice"             :params [[phys u64] [ci u64] [alloc u64] [dev u64]] :ret i32 :effects [Unsafe]})
 (extern @vk.DestroyDevice            {:lib "libvulkan.so.1" :sym "vkDestroyDevice"            :params [[dev u64] [alloc u64]] :effects [Unsafe]})
@@ -60,6 +61,9 @@
 (extern @xcb.map_window           {:lib "libxcb.so.1" :sym "xcb_map_window"           :params [[conn u64] [wid u32]] :ret u32 :effects [Unsafe]})
 (extern @xcb.flush                {:lib "libxcb.so.1" :sym "xcb_flush"                :params [[conn u64]] :ret i32 :effects [Unsafe]})
 (extern @xcb.poll_for_event       {:lib "libxcb.so.1" :sym "xcb_poll_for_event"       :params [[conn u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.intern_atom          {:lib "libxcb.so.1" :sym "xcb_intern_atom"          :params [[conn u64] [onlyIfExists u8] [nameLen u16] [name (ptr u8)]] :ret u32 :effects [Unsafe]})
+(extern @xcb.intern_atom_reply    {:lib "libxcb.so.1" :sym "xcb_intern_atom_reply"    :params [[conn u64] [cookie u32] [err u64]] :ret u64 :effects [Unsafe]})
+(extern @xcb.change_property      {:lib "libxcb.so.1" :sym "xcb_change_property"      :params [[conn u64] [mode u8] [win u32] [prop u32] [typ u32] [fmt u8] [dataLen u32] [data u64]] :ret u32 :effects [Unsafe]})
 (extern @xcb.disconnect           {:lib "libxcb.so.1" :sym "xcb_disconnect"           :params [[conn u64]] :effects [Unsafe]})
 
 (func @vk.platformSurfaceExtName {:ret (ptr u8)}
@@ -129,7 +133,14 @@
   (let _ i64 (call @linux.close (convert.wrap fd)))
   (ret))
 
-(type @linux.HostState (struct [Conn u64] [Closing bool]))
+(type @linux.HostState (struct [Conn u64] [WmDeleteAtom u32] [Closing bool]))
+
+(func @linux.internAtom {:params [[conn u64] [name (ptr u8)] [nameLen u16]] :ret u32 :effects [State Unsafe]}
+  (let cookie u32 (call @xcb.intern_atom conn 0 nameLen name))
+  (let rep u64 (call @xcb.intern_atom_reply conn cookie 0))
+  (if (= rep 0) (do (ret 0)))
+  (let atom u32 (load (unsafe_ptr (add.wrap rep 8))))
+  (ret atom))
 
 (func @main {:ret u8 :effects [Alloc State Unsafe]}
   (let conn u64 (call @xcb.connect 0 0))
@@ -144,10 +155,19 @@
   (let rootVis u32 (load (unsafe_ptr (add.wrap screen 32))))
   (let wid u32 (call @xcb.generate_id conn))
 
-  ; Event mask: KeyPress (1) | Exposure (32768) = 32769
+  ; Event mask: KeyPress (1) | Exposure (32768) | StructureNotify (131072) = 163841
   (let vals (ptr u32) (new))
-  (store vals 32769)
+  (store vals 163841)
   (let _ u32 (call @xcb.create_window conn 0 wid rootWin 0 0 800 600 0 1 rootVis 2048 (unsafe_addr vals)))
+
+  ; Register WM_DELETE_WINDOW protocol so closing the window exits cleanly
+  (let wmProtoAtom u32 (call @linux.internAtom conn (cstr "WM_PROTOCOLS") 12))
+  (let wmDeleteAtom u32 (call @linux.internAtom conn (cstr "WM_DELETE_WINDOW") 16))
+  (if (and (!= wmProtoAtom 0) (!= wmDeleteAtom 0)) (do
+    (let delAtomP (ptr u32) (new))
+    (store delAtomP wmDeleteAtom)
+    (let _ u32 (call @xcb.change_property conn 0 wid wmProtoAtom 4 32 1 (unsafe_addr delAtomP)))))
+
   (let _ u32 (call @xcb.map_window conn wid))
   (let _ i32 (call @xcb.flush conn))
 
@@ -159,6 +179,7 @@
 
   (let host (ptr @linux.HostState) (new))
   (store (addr host .Conn) conn)
+  (store (addr host .WmDeleteAtom) wmDeleteAtom)
   (store (addr host .Closing) false)
 
   (let rc u8
@@ -179,14 +200,47 @@
                         (do
                           (let detail u8 (load (unsafe_ptr (add.wrap evPtr 1))))
                           (yield (call @linux.mapXcbKey detail)))
-                        (do (yield @tetris.EvNone))))))
+                        (do
+                          (if (= resp 17)
+                            (do
+                              (store (addr host .Closing) true)
+                              (yield @tetris.EvQuit))
+                            (do
+                              (if (= resp 22)
+                                (do
+                                  (let nw u16 (load (unsafe_ptr (add.wrap evPtr 20))))
+                                  (let nh u16 (load (unsafe_ptr (add.wrap evPtr 22))))
+                                  (let nw32 u32 (convert.wrap nw))
+                                  (let nh32 u32 (convert.wrap nh))
+                                  (if (and (> nw32 0) (> nh32 0)) (do
+                                    (if (or (!= nw32 (load (addr vk .Width))) (!= nh32 (load (addr vk .Height)))) (do
+                                      (store (addr vk .ReqW) nw32)
+                                      (store (addr vk .ReqH) nh32)
+                                      (store (addr vk .NeedsResize) true)))))
+                                  (yield @tetris.EvNone))
+                                (do
+                                  (if (= resp 33)
+                                    (do
+                                      (let msgAtom u32 (load (unsafe_ptr (add.wrap evPtr 12))))
+                                      (let wantDel u32 (load (addr host .WmDeleteAtom)))
+                                      (if (and (!= wantDel 0) (= msgAtom wantDel))
+                                        (do
+                                          (store (addr host .Closing) true)
+                                          (yield @tetris.EvQuit))
+                                        (do (yield @tetris.EvNone))))
+                                    (do (yield @tetris.EvNone))))))))))))
                 (resume k ev))
               (op should_close [] k
-                (resume k (load (addr host .Closing))))])
+                (let closed bool (or (load (addr host .Closing)) (or (load (addr vk .SurfaceLost)) (!= (call @xcb.connection_has_error (load (addr host .Conn))) 0))))
+                (resume k closed))])
           [@gfx.Canvas
             (op begin_frame [] k
               (call @vk.beginFrame vk)
               (resume k))
+            (op width [] k
+              (resume k (call @tetris.f32i (convert.wrap (load (addr vk .Width))))))
+            (op height [] k
+              (resume k (call @tetris.f32i (convert.wrap (load (addr vk .Height))))))
             (op draw_rect [x y w h rgba] k
               (call @vk.drawRect vk x y w h rgba)
               (resume k))

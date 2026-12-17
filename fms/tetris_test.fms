@@ -138,6 +138,10 @@
             (op begin_frame [] k
               (store (addr env .BeginCount) (add.wrap (load (addr env .BeginCount)) 1))
               (resume k))
+            (op width [] k
+              (resume k (call @tetris.f32i 800)))
+            (op height [] k
+              (resume k (call @tetris.f32i 600)))
             (op draw_rect [x y w h rgba] k
               (store (addr env .RectCount) (add.wrap (load (addr env .RectCount)) 1))
               (resume k))

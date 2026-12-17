@@ -23,8 +23,6 @@
   (let t0 u64 (perform @clock.Mono.now_ns))
   (let seed u64 (if (= t0 0) (do (yield 6072352384973221937)) (do (yield t0))))
   (call @tetris.init st seed 1 best0)
-  (let vw f32 (call @tetris.f32i 800))
-  (let vh f32 (call @tetris.f32i 600))
   (loop [[prevNs u64 t0] [savedBest u64 best0]]
     (let closing bool (perform @win.Host.should_close))
     (if closing (do (break)))
@@ -49,8 +47,10 @@
           (perform @fs.Score.save_best curBest)
           (yield curBest))
         (do (yield savedBest))))
-    ; Render one frame via GPU-agnostic @gfx.Canvas
+    ; Render one frame via GPU-agnostic @gfx.Canvas using live viewport dimensions
     (perform @gfx.Canvas.begin_frame)
+    (let vw f32 (perform @gfx.Canvas.width))
+    (let vh f32 (perform @gfx.Canvas.height))
     (call @tetris.renderGame vw vh st true)
     (perform @gfx.Canvas.end_frame)
     (perform @clock.Mono.sleep_ms 16)

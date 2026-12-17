@@ -81,11 +81,14 @@
 
 (func @tetris.renderGame {:params [[fw f32] [fh f32] [st (ptr @tetris.State)] [showGhost bool]] :effects [Alloc State @gfx.Canvas]}
   ; Compute responsive cell size centered in viewport (fw x fh)
+  ; Full layout width = leftPanel (5) + gap (0.8) + board (10) + gap (0.8) + rightPanel (5) = 21.6 cells
+  (let f1  f32 (call @tetris.f32i 1))
   (let f10 f32 (call @tetris.f32i 10))
   (let f20 f32 (call @tetris.f32i 20))
+  (let f22 f32 (call @tetris.f32i 22))
   (let f2  f32 (call @tetris.f32i 2))
-  (let cellH f32 (fdiv (fmul fh (fdiv (call @tetris.f32i 88) (call @tetris.f32i 100))) f20))
-  (let cellW f32 (fdiv (fmul fw (fdiv (call @tetris.f32i 44) (call @tetris.f32i 100))) f10))
+  (let cellH f32 (fdiv (fmul fh (fdiv (call @tetris.f32i 90) (call @tetris.f32i 100))) f20))
+  (let cellW f32 (fdiv (fmul fw (fdiv (call @tetris.f32i 92) (call @tetris.f32i 100))) f22))
   (let cell0 f32 (if (< cellW cellH) (do (yield cellW)) (do (yield cellH))))
   (let minCell f32 (call @tetris.f32i 12))
   (let cell f32 (if (< cell0 minCell) (do (yield minCell)) (do (yield cell0))))
@@ -110,7 +113,7 @@
       (let k u8 (call @tetris.boardGet st br col))
       (let px f32 (fadd boardX (fmul (call @tetris.f32u col) cell)))
       (if (= k @tetris.KindNone)
-        (do (perform @gfx.Canvas.draw_rect px py cell cell 370681087))
+        (do (perform @gfx.Canvas.draw_rect (fadd px f1) (fadd py f1) (fsub cell f2) (fsub cell f2) 370681031))
         (do (perform @gfx.Canvas.draw_rect px py cell cell (call @tetris.pieceColor k))))
       (next (add.wrap col 1)))
     (next (add.wrap row 1)))
@@ -126,7 +129,7 @@
       (if (!= curKind @tetris.KindNone) (do
         (let gy i32 (call @tetris.ghostY st))
         (if (!= gy curY) (do
-          (let gc u32 (bit_or (bit_and (call @tetris.pieceColor curKind) 4294967040) 85))
+          (let gc u32 (bit_or (bit_and (call @tetris.pieceColor curKind) 4294967040) 56))
           (loop [[i u32 0]]
             (if (>= i 4) (do (break)))
             (let c @tetris.Cell (call @tetris.pieceCell curKind curRot i))

@@ -8,6 +8,8 @@
 
 (effect @gfx.Canvas
   (op begin_frame {:params []})
+  (op width       {:params [] :ret f32})
+  (op height      {:params [] :ret f32})
   (op draw_rect   {:params [[x f32] [y f32] [w f32] [h f32] [rgba u32]]})
   (op end_frame   {:params []}))
 
