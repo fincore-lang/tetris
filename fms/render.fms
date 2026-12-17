@@ -1,0 +1,216 @@
+; GPU-agnostic Tetris renderer in pure .fms.
+; Draws the 10x20 board, active piece, ghost piece, Hold, Next-3, and HUD
+; exclusively via (perform @gfx.Canvas.draw_rect x y w h rgba).
+
+(func @tetris.f32i {:params [[n i32]] :ret f32}
+  (let out f32 (fconvert n))
+  (ret out))
+
+(func @tetris.f32u {:params [[n usize]] :ret f32}
+  (let ni i32 (convert.wrap n))
+  (let out f32 (fconvert ni))
+  (ret out))
+
+(func @tetris.drawText {:params [[x f32] [y f32] [px f32] [s str] [rgba u32]] :effects [@gfx.Canvas]}
+  (let n usize (len s))
+  (let stepX f32 (fmul px (call @tetris.f32i 6)))
+  (loop [[i usize 0] [cx f32 x]]
+    (if (>= i n) (do (break)))
+    (let ch u8 (elem s i))
+    (loop [[row u32 0]]
+      (if (>= row 7) (do (break)))
+      (let bits u8 (call @tetris.glyphRow ch row))
+      (if (!= bits 0) (do
+        (let rowI i32 (convert.wrap row))
+        (let py f32 (fadd y (fmul (call @tetris.f32i rowI) px)))
+        (loop [[col u32 0]]
+          (if (>= col 5) (do (break)))
+          (let sh u8 (convert.wrap (sub.wrap 4 col)))
+          (let one u8 (const 1))
+          (let mask u8 (shl one sh))
+          (if (!= (bit_and bits mask) 0) (do
+            (let colI i32 (convert.wrap col))
+            (let rx f32 (fadd cx (fmul (call @tetris.f32i colI) px)))
+            (perform @gfx.Canvas.draw_rect rx py px px rgba)))
+          (next (add.wrap col 1)))))
+      (next (add.wrap row 1)))
+    (next (add.wrap i 1) (fadd cx stepX)))
+  (ret))
+
+(func @tetris.drawUint {:params [[x f32] [y f32] [px f32] [val u64] [rgba u32]] :effects [Alloc State @gfx.Canvas]}
+  (let buf (slice u8) (new_slice 24 24))
+  (let rev (slice u8) (new_slice 24 24))
+  (let n usize
+    (if (= val 0)
+      (do
+        (store (addr buf [0]) 48)
+        (yield 1))
+      (do
+        (let cnt usize
+          (loop [[v u64 val] [k usize 0]]
+            (if (or (= v 0) (>= k 24)) (do (break k)))
+            (let d u8 (convert.wrap (rem v 10)))
+            (store (addr rev [k]) (add.wrap 48 d))
+            (next (div v 10) (add.wrap k 1))))
+        (loop [[i usize 0]]
+          (if (>= i cnt) (do (break)))
+          (let idx usize (sub.wrap (sub.wrap cnt 1) i))
+          (let ch u8 (load (addr rev [idx])))
+          (store (addr buf [i]) ch)
+          (next (add.wrap i 1)))
+        (yield cnt))))
+  (let used (slice u8) (slice buf 0 n n))
+  (let s str (str_of used))
+  (call @tetris.drawText x y px s rgba)
+  (ret))
+
+(func @tetris.drawMiniPiece {:params [[bx f32] [by f32] [cell f32] [kind u8]] :effects [@gfx.Canvas]}
+  (if (= kind @tetris.KindNone) (do (ret)))
+  (let rgba u32 (call @tetris.pieceColor kind))
+  (let half f32 (fdiv cell (call @tetris.f32i 2)))
+  (let zeroF f32 (call @tetris.f32i 0))
+  (let ox f32 (if (= kind @tetris.KindI) (do (yield (fsub zeroF half))) (do (yield zeroF))))
+  (loop [[i u32 0]]
+    (if (>= i 4) (do (break)))
+    (let c @tetris.Cell (call @tetris.pieceCell kind 0 i))
+    (let px f32 (fadd (fadd bx ox) (fmul (call @tetris.f32i (field c .X)) cell)))
+    (let py f32 (fadd by (fmul (call @tetris.f32i (field c .Y)) cell)))
+    (perform @gfx.Canvas.draw_rect px py cell cell rgba)
+    (next (add.wrap i 1)))
+  (ret))
+
+(func @tetris.renderGame {:params [[fw f32] [fh f32] [st (ptr @tetris.State)] [showGhost bool]] :effects [Alloc State @gfx.Canvas]}
+  ; Compute responsive cell size centered in viewport (fw x fh)
+  (let f10 f32 (call @tetris.f32i 10))
+  (let f20 f32 (call @tetris.f32i 20))
+  (let f2  f32 (call @tetris.f32i 2))
+  (let cellH f32 (fdiv (fmul fh (fdiv (call @tetris.f32i 88) (call @tetris.f32i 100))) f20))
+  (let cellW f32 (fdiv (fmul fw (fdiv (call @tetris.f32i 44) (call @tetris.f32i 100))) f10))
+  (let cell0 f32 (if (< cellW cellH) (do (yield cellW)) (do (yield cellH))))
+  (let minCell f32 (call @tetris.f32i 12))
+  (let cell f32 (if (< cell0 minCell) (do (yield minCell)) (do (yield cell0))))
+
+  (let boardW f32 (fmul cell f10))
+  (let boardH f32 (fmul cell f20))
+  (let boardX f32 (fdiv (fsub fw boardW) f2))
+  (let boardY f32 (fdiv (fsub fh boardH) f2))
+
+  ; Outer frame around 10x20 well
+  (let pad f32 (call @tetris.f32i 5))
+  (perform @gfx.Canvas.draw_rect (fsub boardX pad) (fsub boardY pad) (fadd boardW (fmul pad f2)) (fadd boardH (fmul pad f2)) 859858687)
+  (perform @gfx.Canvas.draw_rect (fsub boardX f2) (fsub boardY f2) (fadd boardW (call @tetris.f32i 4)) (fadd boardH (call @tetris.f32i 4)) 252845311)
+
+  ; 1. Board grid & locked blocks (10 x 20 visible)
+  (loop [[row usize 0]]
+    (if (>= row @tetris.VisibleRows) (do (break)))
+    (let br usize (add.wrap row @tetris.VisibleTop))
+    (let py f32 (fadd boardY (fmul (call @tetris.f32u row) cell)))
+    (loop [[col usize 0]]
+      (if (>= col @tetris.BoardW) (do (break)))
+      (let k u8 (call @tetris.boardGet st br col))
+      (let px f32 (fadd boardX (fmul (call @tetris.f32u col) cell)))
+      (if (= k @tetris.KindNone)
+        (do (perform @gfx.Canvas.draw_rect px py cell cell 370681087))
+        (do (perform @gfx.Canvas.draw_rect px py cell cell (call @tetris.pieceColor k))))
+      (next (add.wrap col 1)))
+    (next (add.wrap row 1)))
+
+  ; 2. Ghost piece (translucent outline color)
+  (let gameOver bool (load (addr st .GameOver)))
+  (let curKind u8 (load (addr st .CurKind)))
+  (let curRot u8 (load (addr st .CurRot)))
+  (let curX i32 (load (addr st .CurX)))
+  (let curY i32 (load (addr st .CurY)))
+  (if showGhost (do
+    (if (not gameOver) (do
+      (if (!= curKind @tetris.KindNone) (do
+        (let gy i32 (call @tetris.ghostY st))
+        (if (!= gy curY) (do
+          (let gc u32 (bit_or (bit_and (call @tetris.pieceColor curKind) 4294967040) 85))
+          (loop [[i u32 0]]
+            (if (>= i 4) (do (break)))
+            (let c @tetris.Cell (call @tetris.pieceCell curKind curRot i))
+            (let vy i32 (sub.wrap (add.wrap gy (field c .Y)) 2))
+            (let vx i32 (add.wrap curX (field c .X)))
+            (if (>= vy 0) (do
+              (if (< vy 20) (do
+                (if (>= vx 0) (do
+                  (if (< vx 10) (do
+                    (let gx f32 (fadd boardX (fmul (call @tetris.f32i vx) cell)))
+                    (let gyf f32 (fadd boardY (fmul (call @tetris.f32i vy) cell)))
+                    (perform @gfx.Canvas.draw_rect gx gyf cell cell gc)))))))))
+            (next (add.wrap i 1)))))))))))
+
+  ; 3. Active falling tetromino
+  (if (not gameOver) (do
+    (if (!= curKind @tetris.KindNone) (do
+      (let ac u32 (call @tetris.pieceColor curKind))
+      (loop [[i u32 0]]
+        (if (>= i 4) (do (break)))
+        (let c @tetris.Cell (call @tetris.pieceCell curKind curRot i))
+        (let vy i32 (sub.wrap (add.wrap curY (field c .Y)) 2))
+        (let vx i32 (add.wrap curX (field c .X)))
+        (if (>= vy 0) (do
+          (if (< vy 20) (do
+            (if (>= vx 0) (do
+              (if (< vx 10) (do
+                (let ax f32 (fadd boardX (fmul (call @tetris.f32i vx) cell)))
+                (let ay f32 (fadd boardY (fmul (call @tetris.f32i vy) cell)))
+                (perform @gfx.Canvas.draw_rect ax ay cell cell ac)))))))))
+        (next (add.wrap i 1)))))))
+
+  ; 4. Left Panel: Title + HOLD
+  (let panelW f32 (fmul cell (call @tetris.f32i 5)))
+  (let gap f32 (fdiv (fmul cell (call @tetris.f32i 8)) f10))
+  (let leftX f32 (fsub (fsub boardX panelW) gap))
+  (let mini f32 (fdiv (fmul cell (call @tetris.f32i 72)) (call @tetris.f32i 100)))
+  (let fpx0 f32 (fdiv (fmul cell (call @tetris.f32i 11)) (call @tetris.f32i 100)))
+  (let fpx f32 (if (< fpx0 f2) (do (yield f2)) (do (yield fpx0))))
+
+  (if (> leftX (call @tetris.f32i 8)) (do
+    (call @tetris.drawText leftX boardY fpx (text "TETRIS") 4237236991)
+    (let holdY f32 (fadd boardY (fmul cell f2)))
+    (perform @gfx.Canvas.draw_rect leftX holdY panelW (fmul cell (call @tetris.f32i 4)) 438251263)
+    (call @tetris.drawText (fadd leftX (fdiv cell f2)) (fadd holdY (fdiv cell (call @tetris.f32i 3))) fpx (text "HOLD") 3015893247)
+    (call @tetris.drawMiniPiece (fadd leftX cell) (fadd holdY (fmul cell (fdiv (call @tetris.f32i 14) f10))) mini (load (addr st .HoldKind)))))
+
+  ; 5. Right Panel: NEXT 3 + SCORE / HIGH / LINES / LEVEL
+  (let rightX f32 (fadd (fadd boardX boardW) gap))
+  (if (< (fadd rightX panelW) (fsub fw (call @tetris.f32i 8))) (do
+    (perform @gfx.Canvas.draw_rect rightX boardY panelW (fmul cell (call @tetris.f32i 9)) 438251263)
+    (call @tetris.drawText (fadd rightX (fdiv cell f2)) (fadd boardY (fdiv cell (call @tetris.f32i 3))) fpx (text "NEXT") 3015893247)
+    (loop [[ni usize 0]]
+      (if (>= ni 3) (do (break)))
+      (let ny f32 (fadd (fadd boardY (fmul cell (fdiv (call @tetris.f32i 14) f10))) (fmul (call @tetris.f32u ni) (fmul cell (fdiv (call @tetris.f32i 24) f10)))))
+      (call @tetris.drawMiniPiece (fadd rightX cell) ny mini (call @tetris.nextPiece st ni))
+      (next (add.wrap ni 1)))
+
+    (let statY f32 (fadd boardY (fmul cell (call @tetris.f32i 10))))
+    (perform @gfx.Canvas.draw_rect rightX statY panelW (fmul cell f10) 438251263)
+    (let tx f32 (fadd rightX (fdiv cell f2)))
+    (call @tetris.drawText tx (fadd statY (fdiv cell f2)) fpx (text "SCORE") 2797132287)
+    (call @tetris.drawUint tx (fadd statY (fmul cell (fdiv (call @tetris.f32i 14) f10))) fpx (load (addr st .Score)) 4210753535)
+    (call @tetris.drawText tx (fadd statY (fmul cell (call @tetris.f32i 3))) fpx (text "HIGH") 2797132287)
+    (call @tetris.drawUint tx (fadd statY (fmul cell (fdiv (call @tetris.f32i 39) f10))) fpx (load (addr st .HighScore)) 4208533503)
+    (call @tetris.drawText tx (fadd statY (fmul cell (fdiv (call @tetris.f32i 55) f10))) fpx (text "LINES") 2797132287)
+    (let lines64 u64 (convert.wrap (load (addr st .Lines))))
+    (call @tetris.drawUint tx (fadd statY (fmul cell (fdiv (call @tetris.f32i 64) f10))) fpx lines64 786454527)
+    (call @tetris.drawText tx (fadd statY (fmul cell (call @tetris.f32i 8))) fpx (text "LEVEL") 2797132287)
+    (let lvl64 u64 (convert.wrap (load (addr st .Level))))
+    (call @tetris.drawUint tx (fadd statY (fmul cell (fdiv (call @tetris.f32i 89) f10))) fpx lvl64 232846847)))
+
+  ; 6. Overlay Banner for PAUSED or GAME OVER
+  (let paused bool (load (addr st .Paused)))
+  (if (or paused gameOver) (do
+    (let bw f32 (fdiv (fmul boardW (call @tetris.f32i 92)) (call @tetris.f32i 100)))
+    (let bh f32 (fmul cell (fdiv (call @tetris.f32i 34) f10)))
+    (let bx f32 (fadd boardX (fdiv (fsub boardW bw) f2)))
+    (let by f32 (fadd boardY (fdiv (fsub boardH bh) f2)))
+    (let f3 f32 (call @tetris.f32i 3))
+    (let f6 f32 (call @tetris.f32i 6))
+    (perform @gfx.Canvas.draw_rect (fsub bx f3) (fsub by f3) (fadd bw f6) (fadd bh f6) 4208533503)
+    (perform @gfx.Canvas.draw_rect bx by bw bh 252846079)
+    (if gameOver
+      (do (call @tetris.drawText (fadd bx cell) (fadd by cell) fpx (text "GAME OVER") 4114106367))
+      (do (call @tetris.drawText (fadd bx (fmul cell f2)) (fadd by cell) fpx (text "PAUSED") 4208533503)))))
+  (ret))

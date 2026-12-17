@@ -1,0 +1,170 @@
+; Headless unit and integration tests for universal Tetris in pure .fms.
+; Compiled and executed natively via K1b with zero OS/GPU dependencies.
+
+(type @tetris.MockEnv (struct
+  [Frame      u32]
+  [EvIdx      u32]
+  [BeginCount u32]
+  [EndCount   u32]
+  [RectCount  u32]
+  [SleepCount u32]
+  [ClockNs    u64]
+  [LoadedBest u64]
+  [SavedBest  u64]
+  [SaveCalls  u32]))
+
+; 1. 7-bag randomizer produces all 7 distinct tetrominoes in the first 7 spawns.
+(func @test.tetris.SevenBagAndSpawn
+  {:ret u8 :effects [Alloc State]}
+  (let st (ptr @tetris.State) (new))
+  (call @tetris.init st 1311768467463790320 1 0)
+  (let seen u32
+    (loop [[i u32 0] [mask u32 0]]
+      (if (>= i 7) (do (break mask)))
+      (let k u8 (load (addr st .CurKind)))
+      (if (or (< k 1) (> k 7)) (do (break 0)))
+      (let sh u32 (convert.wrap k))
+      (let bit u32 (shl 1 sh))
+      (let nextMask u32 (bit_or mask bit))
+      ; Next-3 preview must always contain valid pieces 1..7
+      (let n0 u8 (call @tetris.nextPiece st 0))
+      (let n1 u8 (call @tetris.nextPiece st 1))
+      (let n2 u8 (call @tetris.nextPiece st 2))
+      (if (or (< n0 1) (> n0 7)) (do (break 0)))
+      (if (or (< n1 1) (> n1 7)) (do (break 0)))
+      (if (or (< n2 1) (> n2 7)) (do (break 0)))
+      (let nxt u8 (call @tetris.nextFromBag st))
+      (call @tetris.spawnPiece st nxt)
+      (next (add.wrap i 1) nextMask)))
+  ; Bits 1..7 all set => 0b11111110 = 254
+  (if (!= seen 254) (do (ret 1)))
+  (ret 0))
+
+; 2. Move, Rotate (with SRS), Hold (once per turn), and HardDrop lock piece on bottom.
+(func @test.tetris.MoveRotateHoldAndHardDrop
+  {:ret u8 :effects [Alloc State]}
+  (let st (ptr @tetris.State) (new))
+  (call @tetris.init st 14627333965239956292 1 0)
+  ; Spawn a known T piece at (3, 0) for deterministic rotation & movement checks
+  (call @tetris.spawnPiece st @tetris.KindT)
+  (let x0 i32 (load (addr st .CurX)))
+  (if (not (call @tetris.move st (const -1))) (do (ret 1)))
+  (if (!= (load (addr st .CurX)) (sub.wrap x0 1)) (do (ret 2)))
+  (if (not (call @tetris.move st 1)) (do (ret 3)))
+  (if (!= (load (addr st .CurX)) x0) (do (ret 4)))
+  (if (not (call @tetris.rotate st 1)) (do (ret 5)))
+  (if (!= (load (addr st .CurRot)) 1) (do (ret 6)))
+  ; Hold swaps T into HoldKind and blocks a second hold in the same turn
+  (if (not (call @tetris.hold st)) (do (ret 7)))
+  (if (!= (load (addr st .HoldKind)) @tetris.KindT) (do (ret 8)))
+  (if (call @tetris.hold st) (do (ret 9)))
+  ; HardDrop drops piece to bottom, awards +2/row, and locks 4 cells on board
+  (call @tetris.hardDrop st)
+  (if (= (load (addr st .Score)) 0) (do (ret 10)))
+  (let filled u32
+    (loop [[i usize 0] [cnt u32 0]]
+      (if (>= i @tetris.BoardSize) (do (break cnt)))
+      (let v u8 (load (addr st .Board [i])))
+      (let nc u32 (if (!= v @tetris.KindNone) (do (yield (add.wrap cnt 1))) (do (yield cnt))))
+      (next (add.wrap i 1) nc)))
+  (if (!= filled 4) (do (ret 11)))
+  (ret 0))
+
+; 3. Completing a full row clears it, increments Lines & LastClear, and awards points.
+(func @test.tetris.LineClearAndScore
+  {:ret u8 :effects [Alloc State]}
+  (let st (ptr @tetris.State) (new))
+  (call @tetris.init st 72623859790382856 1 0)
+  ; Fill bottom row (row 21) columns 0..5, leaving columns 6..9 open for a horizontal I piece
+  (loop [[c usize 0]]
+    (if (>= c 6) (do (break)))
+    (call @tetris.boardSet st 21 c @tetris.KindJ)
+    (next (add.wrap c 1)))
+  ; Spawn horizontal I piece (cells (0,1)..(3,1)) and move it to X = 6
+  (call @tetris.spawnPiece st @tetris.KindI)
+  (store (addr st .CurX) 6)
+  (call @tetris.hardDrop st)
+  (if (!= (load (addr st .LastClear)) 1) (do (ret 1)))
+  (if (!= (load (addr st .Lines)) 1) (do (ret 2)))
+  ; HardDrop (20*2 = 40) + 1-line clear (100 * level 1) = 140
+  (if (< (load (addr st .Score)) 100) (do (ret 3)))
+  (if (!= (load (addr st .HighScore)) (load (addr st .Score))) (do (ret 4)))
+  ; Bottom row should now be completely empty
+  (let bottomFilled u32
+    (loop [[c usize 0] [cnt u32 0]]
+      (if (>= c @tetris.BoardW) (do (break cnt)))
+      (let v u8 (call @tetris.boardGet st 21 c))
+      (let nc u32 (if (!= v @tetris.KindNone) (do (yield (add.wrap cnt 1))) (do (yield cnt))))
+      (next (add.wrap c 1) nc)))
+  (if (!= bottomFilled 0) (do (ret 5)))
+  (ret 0))
+
+; 4. Run the real universal @tetris.run inside pure algebraic-effect mock handlers (100% headless).
+(func @test.tetris.AppRunWithMockHandlers
+  {:ret u8 :effects [Alloc State]}
+  (let env (ptr @tetris.MockEnv) (new))
+  (store (addr env .ClockNs) 1000000000)
+  (store (addr env .LoadedBest) 10)
+  (let rc u8
+    (handle
+      (handle
+        (handle
+          (handle
+            (call @tetris.run)
+            [@win.Host
+              (op poll_event [] k
+                (let fr u32 (load (addr env .Frame)))
+                (let idx u32 (load (addr env .EvIdx)))
+                (store (addr env .EvIdx) (add.wrap idx 1))
+                (let ev u32
+                  (if (= fr 0)
+                    (do
+                      (if (= idx 0) (do (yield @tetris.EvLeft))
+                        (do (if (= idx 1) (do (yield @tetris.EvHardDrop))
+                          (do (yield @tetris.EvNone))))))
+                    (do
+                      (if (= fr 1)
+                        (do
+                          (if (= idx 0) (do (yield @tetris.EvRight))
+                            (do (if (= idx 1) (do (yield @tetris.EvRotateCW))
+                              (do (if (= idx 2) (do (yield @tetris.EvHardDrop))
+                                (do (yield @tetris.EvNone))))))))
+                        (do (yield @tetris.EvQuit))))))
+                (resume k ev))
+              (op should_close [] k
+                (let fr u32 (load (addr env .Frame)))
+                (resume k (>= fr 4)))])
+          [@gfx.Canvas
+            (op begin_frame [] k
+              (store (addr env .BeginCount) (add.wrap (load (addr env .BeginCount)) 1))
+              (resume k))
+            (op draw_rect [x y w h rgba] k
+              (store (addr env .RectCount) (add.wrap (load (addr env .RectCount)) 1))
+              (resume k))
+            (op end_frame [] k
+              (store (addr env .EndCount) (add.wrap (load (addr env .EndCount)) 1))
+              (store (addr env .Frame) (add.wrap (load (addr env .Frame)) 1))
+              (store (addr env .EvIdx) 0)
+              (resume k))])
+        [@clock.Mono
+          (op now_ns [] k
+            (let t u64 (add.wrap (load (addr env .ClockNs)) 16000000))
+            (store (addr env .ClockNs) t)
+            (resume k t))
+          (op sleep_ms [ms] k
+            (store (addr env .SleepCount) (add.wrap (load (addr env .SleepCount)) 1))
+            (resume k))])
+      [@fs.Score
+        (op load_best [] k
+          (resume k (load (addr env .LoadedBest))))
+        (op save_best [score] k
+          (store (addr env .SavedBest) score)
+          (store (addr env .SaveCalls) (add.wrap (load (addr env .SaveCalls)) 1))
+          (resume k))]))
+  (if (!= rc 0) (do (ret 1)))
+  (if (< (load (addr env .BeginCount)) 2) (do (ret 2)))
+  (if (!= (load (addr env .BeginCount)) (load (addr env .EndCount))) (do (ret 3)))
+  (if (<= (load (addr env .RectCount)) 50) (do (ret 4)))
+  (if (= (load (addr env .SaveCalls)) 0) (do (ret 5)))
+  (if (<= (load (addr env .SavedBest)) 10) (do (ret 6)))
+  (ret 0))

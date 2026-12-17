@@ -1,0 +1,61 @@
+; Universal platform-independent Tetris main loop in pure .fms.
+; Performs all I/O strictly through the 4 algebraic effect interfaces:
+;   @win.Host, @gfx.Canvas, @clock.Mono, @fs.Score
+
+(func @tetris.applyEvent {:params [[st (ptr @tetris.State)] [ev u32]] :ret bool :effects [State]}
+  (if (= ev @tetris.EvQuit) (do (ret true)))
+  (if (= ev @tetris.EvLeft) (do (let _ bool (call @tetris.move st (const -1))) (ret false)))
+  (if (= ev @tetris.EvRight) (do (let _ bool (call @tetris.move st 1)) (ret false)))
+  (if (= ev @tetris.EvSoftDrop) (do (let _ bool (call @tetris.softDrop st)) (ret false)))
+  (if (= ev @tetris.EvHardDrop) (do (call @tetris.hardDrop st) (ret false)))
+  (if (= ev @tetris.EvRotateCW) (do (let _ bool (call @tetris.rotate st 1)) (ret false)))
+  (if (= ev @tetris.EvRotateCCW) (do (let _ bool (call @tetris.rotate st (const -1))) (ret false)))
+  (if (= ev @tetris.EvHold) (do (let _ bool (call @tetris.hold st)) (ret false)))
+  (if (= ev @tetris.EvPause) (do (call @tetris.togglePause st) (ret false)))
+  (if (= ev @tetris.EvRestart) (do (call @tetris.restart st 1) (ret false)))
+  (ret false))
+
+(func @tetris.run
+  {:ret u8
+   :effects [Alloc State @win.Host @gfx.Canvas @clock.Mono @fs.Score]}
+  (let best0 u64 (perform @fs.Score.load_best))
+  (let st (ptr @tetris.State) (new))
+  (let t0 u64 (perform @clock.Mono.now_ns))
+  (let seed u64 (if (= t0 0) (do (yield 6072352384973221937)) (do (yield t0))))
+  (call @tetris.init st seed 1 best0)
+  (let vw f32 (call @tetris.f32i 800))
+  (let vh f32 (call @tetris.f32i 600))
+  (loop [[prevNs u64 t0] [savedBest u64 best0]]
+    (let closing bool (perform @win.Host.should_close))
+    (if closing (do (break)))
+    ; Drain all pending input events for this frame
+    (let wantQuit bool
+      (loop [[evCount u32 0]]
+        (if (>= evCount 64) (do (break false)))
+        (let ev u32 (perform @win.Host.poll_event))
+        (if (= ev @tetris.EvNone) (do (break false)))
+        (if (call @tetris.applyEvent st ev) (do (break true)))
+        (next (add.wrap evCount 1))))
+    (if wantQuit (do (break)))
+    ; Advance gravity timer by monotonic dtNs
+    (let nowNs u64 (perform @clock.Mono.now_ns))
+    (let dtNs u64 (if (> nowNs prevNs) (do (yield (sub.wrap nowNs prevNs))) (do (yield 0))))
+    (call @tetris.tick st dtNs)
+    ; Persist new high score whenever beaten
+    (let curBest u64 (load (addr st .HighScore)))
+    (let nextSaved u64
+      (if (> curBest savedBest)
+        (do
+          (perform @fs.Score.save_best curBest)
+          (yield curBest))
+        (do (yield savedBest))))
+    ; Render one frame via GPU-agnostic @gfx.Canvas
+    (perform @gfx.Canvas.begin_frame)
+    (call @tetris.renderGame vw vh st true)
+    (perform @gfx.Canvas.end_frame)
+    (perform @clock.Mono.sleep_ms 16)
+    (next nowNs nextSaved))
+  (let finalBest u64 (load (addr st .HighScore)))
+  (if (> finalBest best0) (do
+    (perform @fs.Score.save_best finalBest)))
+  (ret 0))

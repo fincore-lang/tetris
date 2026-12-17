@@ -1,0 +1,33 @@
+; Platform-independent algebraic effect interfaces for universal Tetris.
+; Zero OS/GPU dependencies: the exact same Tetris logic and renderer run on
+; Linux (Wayland/X11 + Vulkan), Windows (Win32 + Vulkan), and headless tests.
+
+(effect @win.Host
+  (op poll_event   {:params [] :ret u32})
+  (op should_close {:params [] :ret bool}))
+
+(effect @gfx.Canvas
+  (op begin_frame {:params []})
+  (op draw_rect   {:params [[x f32] [y f32] [w f32] [h f32] [rgba u32]]})
+  (op end_frame   {:params []}))
+
+(effect @clock.Mono
+  (op now_ns   {:params [] :ret u64})
+  (op sleep_ms {:params [[ms u64]]}))
+
+(effect @fs.Score
+  (op load_best {:params [] :ret u64})
+  (op save_best {:params [[score u64]]}))
+
+; Input event codes returned by @win.Host.poll_event
+(const @tetris.EvNone      u32 0)
+(const @tetris.EvLeft      u32 1)
+(const @tetris.EvRight     u32 2)
+(const @tetris.EvSoftDrop  u32 3)
+(const @tetris.EvHardDrop  u32 4)
+(const @tetris.EvRotateCW  u32 5)
+(const @tetris.EvRotateCCW u32 6)
+(const @tetris.EvHold      u32 7)
+(const @tetris.EvPause     u32 8)
+(const @tetris.EvRestart   u32 9)
+(const @tetris.EvQuit      u32 10)

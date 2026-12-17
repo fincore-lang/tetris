@@ -1,0 +1,57 @@
+; Compact 5x7 bitmap font in pure .fms (0-9, A-Z, :, -, /, !).
+; Each glyph packs 7 rows of 5-bit masks into a u64 (byte r = row r, bit 4 = leftmost pixel).
+
+(func @tetris.glyphPacked {:params [[ch0 u8]] :ret u64}
+  ; Fold lowercase a-z (97..122) to uppercase A-Z (65..90)
+  (let ch u8
+    (if (<= 97 ch0 122)
+      (do (yield (sub.wrap ch0 32)))
+      (do (yield ch0))))
+  (if (= ch 48) (do (ret 3959449099374862))) ; '0'
+  (if (= ch 49) (do (ret 3945064967703556))) ; '1'
+  (if (= ch 50) (do (ret 8734537584546062))) ; '2'
+  (if (= ch 51) (do (ret 8445353342861598))) ; '3'
+  (if (= ch 52) (do (ret 565282423309826))) ; '4'
+  (if (= ch 53) (do (ret 3959345685336095))) ; '5'
+  (if (= ch 54) (do (ret 3959414673248270))) ; '6'
+  (if (= ch 55) (do (ret 2260630333686047))) ; '7'
+  (if (= ch 56) (do (ret 3959414622064910))) ; '8'
+  (if (= ch 57) (do (ret 3379903291527438))) ; '9'
+  (if (= ch 65) (do (ret 4803839837409550))) ; 'A'
+  (if (= ch 66) (do (ret 8463014517870878))) ; 'B'
+  (if (= ch 67) (do (ret 3959410360586510))) ; 'C'
+  (if (= ch 68) (do (ret 7901163857973788))) ; 'D'
+  (if (= ch 69) (do (ret 8743385687920671))) ; 'E'
+  (if (= ch 70) (do (ret 4521261037260831))) ; 'F'
+  (if (= ch 71) (do (ret 3959414772994318))) ; 'G'
+  (if (= ch 72) (do (ret 4803839837409553))) ; 'H'
+  (if (= ch 73) (do (ret 3945064967701518))) ; 'I'
+  (if (= ch 74) (do (ret 3397568272925191))) ; 'J'
+  (if (= ch 75) (do (ret 4804952116695569))) ; 'K'
+  (if (= ch 76) (do (ret 8743385453039632))) ; 'L'
+  (if (= ch 77) (do (ret 4803839669902097))) ; 'M'
+  (if (= ch 78) (do (ret 4803839636347153))) ; 'N'
+  (if (= ch 79) (do (ret 3959414672396558))) ; 'O'
+  (if (= ch 80) (do (ret 4521261037326622))) ; 'P'
+  (if (= ch 81) (do (ret 3679056387182862))) ; 'Q'
+  (if (= ch 82) (do (ret 4804952217162014))) ; 'R'
+  (if (= ch 83) (do (ret 8445353343848463))) ; 'S'
+  (if (= ch 84) (do (ret 1130315200594975))) ; 'T'
+  (if (= ch 85) (do (ret 3959414672396561))) ; 'U'
+  (if (= ch 86) (do (ret 1136968323895569))) ; 'V'
+  (if (= ch 87) (do (ret 4814851965784337))) ; 'W'
+  (if (= ch 88) (do (ret 4803809319194897))) ; 'X'
+  (if (= ch 89) (do (ret 1130315200991505))) ; 'Y'
+  (if (= ch 90) (do (ret 8743350891053343))) ; 'Z'
+  (if (= ch 58) (do (ret 4415226643456))) ; ':'
+  (if (= ch 45) (do (ret 520093696))) ; '-'
+  (if (= ch 47) (do (ret 4521226240393473))) ; '/'
+  (if (= ch 33) (do (ret 1125917154083844))) ; '!'
+  (ret 0))
+
+(func @tetris.glyphRow {:params [[ch u8] [row u32]] :ret u8}
+  (let packed u64 (call @tetris.glyphPacked ch))
+  (let sh u64 (mul.wrap (convert.wrap row) 8))
+  (let masked u64 (bit_and (shr packed sh) 31))
+  (let out u8 (convert.wrap masked))
+  (ret out))
