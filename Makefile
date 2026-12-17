@@ -10,7 +10,7 @@ build-fms: build-fms-linux build-fms-windows
 
 build-fms-linux:
 	mkdir -p bin
-	cat $(FMS_COMMON) ../fmir/std/linux/syscall.fms fms/platform_linux.fms | $(K1B) > bin/tetris-linux
+	(for f in $(FMS_COMMON) ../fmir/std/linux/syscall.fms fms/platform_linux.fms; do printf "; #file %s\n" "$$f"; cat "$$f"; printf "\n"; done) | $(K1B) > bin/tetris-linux
 	chmod +x bin/tetris-linux
 
 build-fms-windows:
