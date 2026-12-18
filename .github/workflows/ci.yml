@@ -6,26 +6,27 @@ on:
   pull_request:
 
 jobs:
-  build-and-test:
+  selfhost:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Checkout FinCore compiler
-        uses: actions/checkout@v4
+      - name: Checkout tetris
+        uses: actions/checkout@v5
         with:
-          repository: fincore-lang/fincore
-          path: .fincore
-      - name: Build FinCore compiler (self-hosted seed)
+          path: tetris
+      - name: Checkout sibling repos
         run: |
-          make -C .fincore finc
-          echo "$GITHUB_WORKSPACE/.fincore/bin" >> "$GITHUB_PATH"
-      - name: Fetch dependencies, test, and cross-build
+          git clone --depth 1 https://github.com/fincore-lang/fmir.git fmir
+          git clone --depth 1 https://github.com/fincore-lang/fcodegen.git fcodegen
+          git clone --depth 1 https://github.com/fincore-lang/fsolve.git fsolve
+          git clone --depth 1 https://github.com/fincore-lang/ecosystem.git ecosystem
+      - name: Install SPIR-V tools and Tetris runtime libs
+        run: sudo apt-get update && sudo apt-get install -y spirv-tools libvulkan1 libxcb1 file binutils
+      - name: Setup Zig 0.17.1 (bootstrap seed)
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Build K1 and Tetris (Linux ELF64 + Windows PE32+) via self-hosted .fms suite
         run: |
           set -euo pipefail
-          finc version
-          finc get
-          finc check .
-          finc test -v ./game
-          finc build --target=web -o /tmp/finc-tetris.html .
-          finc build --target=windows_amd64 -o /tmp/finc-tetris.exe .
-          (cd avr_bot && finc get && finc build --target=atmega32u4 -o /tmp/avr_bot.hex .)
+          ZIG=zig make -C fmir build
+          FINCORE_WORKSPACE="$PWD" python3 ecosystem/selfhost/check.py
